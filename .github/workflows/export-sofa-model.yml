@@ -1,0 +1,64 @@
+name: Export SOFA ONNX model (Linux)
+
+on:
+  workflow_dispatch:
+    inputs:
+      checkpoint_url:
+        description: Direct HTTPS download URL for a SOFA .ckpt checkpoint
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    name: Export model bundle on Linux CPU
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Check out Vocalign
+        uses: actions/checkout@v4
+      - name: Set up Python 3.8 for upstream SOFA
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+      - name: Download upstream SOFA source
+        run: git clone --depth 1 https://github.com/qiuqiao/SOFA.git .sofa-source
+      - name: Install CPU export dependencies
+        working-directory: .sofa-source
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch==2.4.1+cpu torchaudio==2.4.1+cpu --extra-index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r requirements.txt onnx onnxsim
+      - name: Download checkpoint
+        env:
+          CHECKPOINT_URL: ${{ inputs.checkpoint_url }}
+        run: |
+          test -n "$CHECKPOINT_URL"
+          curl --fail --location --retry 3 --output .sofa-source/input.ckpt "$CHECKPOINT_URL"
+          test -s .sofa-source/input.ckpt
+      - name: Export ONNX and matching config
+        working-directory: .sofa-source
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/model-bundle"
+          python export_onnx.py --ckpt_path input.ckpt --onnx_path "$GITHUB_WORKSPACE/model-bundle/model.onnx"
+          test -s "$GITHUB_WORKSPACE/model-bundle/model.onnx"
+          test -s "$GITHUB_WORKSPACE/model-bundle/config.yaml"
+      - name: Add model instructions and zip bundle
+        run: |
+          cat > model-bundle/README.txt <<'EOF'
+          Vocalign SOFA model bundle
+
+          Keep model.onnx and config.yaml together. They were exported from the same SOFA checkpoint.
+          In Vocalign, install model.onnx and config.yaml as the alignment model.
+          This is a SOFA singing forced-alignment model, not a DiffSinger synthesis model.
+          EOF
+          cd model-bundle && zip -9 "$GITHUB_WORKSPACE/vocalign-sofa-model.zip" model.onnx config.yaml README.txt
+      - name: Upload model bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: vocalign-sofa-model
+          path: vocalign-sofa-model.zip
+          if-no-files-found: error
+          retention-days: 30

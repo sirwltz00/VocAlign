@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a problem with the Vocalign app or build.
+title: "[Bug]: "
+labels: [bug]
+body:
+  - type: textarea
+    id: platform
+    attributes:
+      label: Platform
+      description: Android device / Android version, or Linux distribution.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What happened?
+      description: Steps to reproduce and the complete error message.
+    validations:
+      required: true
+  - type: textarea
+    id: model
+    attributes:
+      label: SOFA model information
+      description: Which SOFA checkpoint/export was used? Do not upload private or copyrighted audio.
+    validations:
+      required: false

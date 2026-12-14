@@ -1,0 +1,96 @@
+name: Build Vocalign
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2.23.0
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+      - name: Generate Flutter platform project
+        run: python3 scripts/prepare_flutter_project.py
+      - name: Analyze Dart source
+        working-directory: .build/flutter_project
+        run: flutter analyze
+      - name: Build release APK
+        working-directory: .build/flutter_project
+        run: flutter build apk --release
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: vocalign-android-apk
+          path: .build/flutter_project/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+  linux:
+    name: Linux desktop bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2.23.0
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: engine/requirements.txt
+      - name: Install Python engine build dependencies
+        run: python -m pip install -r engine/requirements.txt
+      - name: Run engine unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Generate Flutter platform project
+        run: python3 scripts/prepare_flutter_project.py
+      - name: Analyze Dart source
+        working-directory: .build/flutter_project
+        run: flutter analyze
+      - name: Build Linux Flutter app
+        working-directory: .build/flutter_project
+        run: flutter build linux --release
+      - name: Package standalone SOFA inference engine
+        run: |
+          pyinstaller --onefile --clean --name vocalign-engine \
+            --collect-all onnxruntime engine/vocalign_engine.py
+          cp dist/vocalign-engine .build/flutter_project/build/linux/x64/release/bundle/vocalign-engine
+          chmod +x .build/flutter_project/build/linux/x64/release/bundle/vocalign-engine
+          cd .build/flutter_project/build/linux/x64/release
+          tar -czf "$GITHUB_WORKSPACE/vocalign-linux-x64.tar.gz" bundle
+      - name: Upload Linux bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: vocalign-linux-x64
+          path: vocalign-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
