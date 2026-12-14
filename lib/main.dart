@@ -1,7 +1,8 @@
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
+import 'package:archive/archive_io.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -37,6 +38,14 @@ class VocalignApp extends StatelessWidget {
   }
 }
 
+class _AudioLabPair {
+  const _AudioLabPair({required this.key, required this.wav, required this.lab});
+
+  final String key;
+  final File wav;
+  final File lab;
+}
+
 class AlignmentPage extends StatefulWidget {
   const AlignmentPage({super.key});
 
@@ -46,25 +55,25 @@ class AlignmentPage extends StatefulWidget {
 
 class _AlignmentPageState extends State<AlignmentPage> {
   static const _channel = MethodChannel('com.vocalign/sofa');
+  static const int _maxZipExpandedBytes = 4 * 1024 * 1024 * 1024;
+  static const int _maxZipEntries = 5000;
 
-  String? _wavPath;
-  String? _labPath;
-  String? _wavName;
-  String? _labName;
-  String? _outputText;
-  String? _outputName;
+  String? _zipPath;
+  String? _zipName;
   String? _modelPath;
   String? _configPath;
   bool _busy = false;
-  String _status = 'Install a SOFA ONNX model to get started.';
+  String _status = 'Install a SOFA model, then choose a ZIP of WAV/LAB pairs.';
   String? _error;
+  String? _resultSummary;
 
   bool get _modelReady =>
-      _modelPath != null && _configPath != null &&
-      File(_modelPath!).existsSync() && File(_configPath!).existsSync();
+      _modelPath != null &&
+      _configPath != null &&
+      File(_modelPath!).existsSync() &&
+      File(_configPath!).existsSync();
 
-  bool get _canAlign =>
-      !_busy && _modelReady && _wavPath != null && _labPath != null;
+  bool get _canAlign => !_busy && _modelReady && _zipPath != null;
 
   @override
   void initState() {
@@ -83,14 +92,19 @@ class _AlignmentPageState extends State<AlignmentPage> {
     });
   }
 
-
-  Future<String> _materializePickedFile(PlatformFile picked, String folder, String suffix) async {
+  Future<String> _materializePickedFile(
+    PlatformFile picked,
+    String folder,
+    String suffix,
+  ) async {
     final sourcePath = picked.path;
     if (sourcePath != null && File(sourcePath).existsSync()) return sourcePath;
     final tempDir = await getTemporaryDirectory();
     final targetDir = Directory('${tempDir.path}/$folder');
     await targetDir.create(recursive: true);
-    final target = File('${targetDir.path}/${DateTime.now().microsecondsSinceEpoch}.$suffix');
+    final target = File(
+      '${targetDir.path}/${DateTime.now().microsecondsSinceEpoch}.$suffix',
+    );
     final sink = target.openWrite();
     try {
       await for (final chunk in picked.readAsByteStream()) {
@@ -116,20 +130,16 @@ class _AlignmentPageState extends State<AlignmentPage> {
       final destination = File(
         '${modelDir.path}/${isModel ? 'model.onnx' : 'config.yaml'}',
       );
-      // Copy from the picked file path when possible. This streams large ONNX
-      // files to disk instead of loading the whole model into Dart memory.
-      if (picked.path != null && File(picked.path!).existsSync()) {
-        final source = File(picked.path!);
-        if (await source.length() == 0) throw Exception('The selected file is empty.');
-        await source.copy(destination.path);
-      } else {
-        final copiedPath = await _materializePickedFile(
-          picked, 'vocalign-model-import', isModel ? 'onnx' : 'yaml',
-        );
-        final source = File(copiedPath);
-        if (await source.length() == 0) throw Exception('The selected file is empty.');
-        await source.copy(destination.path);
+      final sourcePath = await _materializePickedFile(
+        picked,
+        'vocalign-model-import',
+        isModel ? 'onnx' : 'yaml',
+      );
+      final source = File(sourcePath);
+      if (await source.length() == 0) {
+        throw Exception('The selected file is empty.');
       }
+      await source.copy(destination.path);
       if (!mounted) return;
       setState(() {
         if (isModel) {
@@ -147,112 +157,278 @@ class _AlignmentPageState extends State<AlignmentPage> {
     }
   }
 
-  Future<void> _pickAudio() async {
+  Future<void> _pickZip() async {
     try {
-      final file = await FilePicker.pickFile(
+      final picked = await FilePicker.pickFile(
         type: FileType.custom,
-        allowedExtensions: ['wav'],
+        allowedExtensions: ['zip'],
       );
-      if (file == null) return;
-      final path = await _materializePickedFile(file, 'vocalign-inputs', 'wav');
+      if (picked == null) return;
+      final path = await _materializePickedFile(
+        picked,
+        'vocalign-input-zips',
+        'zip',
+      );
       if (!mounted) return;
       setState(() {
-        _wavPath = path;
-        _wavName = file.name;
-        _outputText = null;
-        _status = 'Audio selected.';
+        _zipPath = path;
+        _zipName = picked.name;
+        _resultSummary = null;
+        _status = 'ZIP selected. Ready to inspect its WAV/LAB pairs.';
         _error = null;
       });
     } catch (e) {
-      _showError('Could not open the WAV file: $e');
+      _showError('Could not open the ZIP file: $e');
     }
   }
 
-  Future<void> _pickLab() async {
+  String? _safeEntryName(String rawName) {
+    final normalized = rawName.replaceAll('\\', '/');
+    if (normalized.isEmpty ||
+        normalized.startsWith('/') ||
+        RegExp(r'^[A-Za-z]:').hasMatch(normalized)) {
+      return null;
+    }
+    final segments = normalized.split('/').where((part) => part.isNotEmpty).toList();
+    if (segments.isEmpty || segments.any((part) => part == '.' || part == '..')) {
+      return null;
+    }
+    return segments.join('/');
+  }
+
+  Future<Directory> _extractInputZip(String zipPath, Directory destination) async {
+    final input = InputFileStream(zipPath);
     try {
-      final file = await FilePicker.pickFile(
-        type: FileType.custom,
-        allowedExtensions: ['lab', 'txt'],
+      final decoded = ZipDecoder().decodeStream(
+        input,
+        verify: true,
+        throwOnError: true,
       );
-      if (file == null) return;
-      final path = await _materializePickedFile(file, 'vocalign-inputs', 'lab');
-      if (!mounted) return;
-      setState(() {
-        _labPath = path;
-        _labName = file.name;
-        _outputText = null;
-        _status = 'Untimed phoneme label selected.';
-        _error = null;
-      });
-    } catch (e) {
-      _showError('Could not open the LAB file: $e');
+
+      if (decoded.length > _maxZipEntries) {
+        throw Exception('This ZIP contains too many entries (limit: $_maxZipEntries).');
+      }
+
+      var expandedBytes = 0;
+      final seenPaths = <String>{};
+      for (final entry in decoded) {
+        if (entry.isSymbolicLink) {
+          throw Exception('The ZIP contains a symbolic link. Please use a regular ZIP of files.');
+        }
+        final safeName = _safeEntryName(entry.name);
+        if (safeName == null) {
+          throw Exception('The ZIP contains an unsafe file path: ${entry.name}');
+        }
+        if (!seenPaths.add(safeName.toLowerCase())) {
+          throw Exception('The ZIP contains a duplicate file path: $safeName');
+        }
+        if (!entry.isFile) continue;
+        expandedBytes += entry.size;
+        if (expandedBytes > _maxZipExpandedBytes) {
+          throw Exception('The ZIP expands beyond the 4 GB safety limit.');
+        }
+        final output = File('${destination.path}/$safeName');
+        await output.parent.create(recursive: true);
+        final outputStream = OutputFileStream(output.path);
+        try {
+          entry.writeContent(outputStream);
+        } finally {
+          outputStream.closeSync();
+        }
+      }
+      return destination;
+    } finally {
+      // Keep the input stream open until every entry has been written to disk.
+      input.closeSync();
     }
   }
 
-  Future<void> _align() async {
+  Future<List<_AudioLabPair>> _findPairs(Directory root) async {
+    final wavs = <String, File>{};
+    final labs = <String, File>{};
+
+    await for (final entity in root.list(recursive: true, followLinks: false)) {
+      if (entity is! File) continue;
+      final relative = entity.path
+          .substring(root.path.length + 1)
+          .replaceAll('\\', '/');
+      final lower = relative.toLowerCase();
+      final isWav = lower.endsWith('.wav');
+      final isLab = lower.endsWith('.lab');
+      if (!isWav && !isLab) continue;
+      final key = relative.substring(0, relative.lastIndexOf('.')).toLowerCase();
+      final map = isWav ? wavs : labs;
+      if (map.containsKey(key)) {
+        throw Exception('More than one ${isWav ? 'WAV' : 'LAB'} file has the same name: $relative');
+      }
+      map[key] = entity;
+    }
+
+    if (wavs.isEmpty && labs.isEmpty) {
+      throw Exception('No .wav and .lab files were found in the ZIP.');
+    }
+    final allKeys = <String>{...wavs.keys, ...labs.keys};
+    final unmatched = allKeys.where((key) => !wavs.containsKey(key) || !labs.containsKey(key)).toList()..sort();
+    if (unmatched.isNotEmpty) {
+      final examples = unmatched.take(8).join(', ');
+      throw Exception(
+        'Every WAV needs a LAB with the same name (and folder). Unmatched files: $examples${unmatched.length > 8 ? '…' : ''}',
+      );
+    }
+
+    final keys = wavs.keys.toList()..sort();
+    return keys
+        .map((key) => _AudioLabPair(key: key, wav: wavs[key]!, lab: labs[key]!))
+        .toList();
+  }
+
+  Future<String> _runSingleAlignment(
+    _AudioLabPair pair,
+    String outputPath,
+  ) async {
+    if (Platform.isAndroid) {
+      return await _channel.invokeMethod<String>('align', {
+            'wavPath': pair.wav.path,
+            'labPath': pair.lab.path,
+            'modelPath': _modelPath,
+            'configPath': _configPath,
+            'outputPath': outputPath,
+          }) ??
+          '';
+    }
+    if (Platform.isLinux) {
+      final executableDir = File(Platform.resolvedExecutable).parent;
+      final engine = File('${executableDir.path}/vocalign-engine');
+      if (!engine.existsSync()) {
+        throw Exception(
+          'The Vocalign Linux engine was not found beside the app. Download and extract the complete Linux app package.',
+        );
+      }
+      final result = await Process.run(
+        engine.path,
+        [
+          'align',
+          '--wav', pair.wav.path,
+          '--lab', pair.lab.path,
+          '--model', _modelPath!,
+          '--config', _configPath!,
+          '--output', outputPath,
+        ],
+        runInShell: false,
+      );
+      if (result.exitCode != 0) {
+        final message = (result.stderr as String).trim();
+        throw Exception(message.isEmpty
+            ? 'Alignment engine exited with code ${result.exitCode}.'
+            : message);
+      }
+      return await File(outputPath).readAsString();
+    }
+    throw UnsupportedError('Vocalign alignment is currently supported on Android and Linux.');
+  }
+
+  Future<void> _alignZip() async {
     if (!_canAlign) return;
     setState(() {
       _busy = true;
       _error = null;
-      _outputText = null;
-      _status = 'Preparing audio and phonemes…';
+      _resultSummary = null;
+      _status = 'Opening ZIP and finding matching files…';
     });
 
+    Directory? workDirectory;
     try {
       final tempDir = await getTemporaryDirectory();
-      final outputPath = '${tempDir.path}/vocalign-${DateTime.now().microsecondsSinceEpoch}.lab';
-      String contents;
+      workDirectory = Directory(
+        '${tempDir.path}/vocalign-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      final inputDirectory = Directory('${workDirectory.path}/files');
+      await inputDirectory.create(recursive: true);
+      await _extractInputZip(_zipPath!, inputDirectory);
+      final pairs = await _findPairs(inputDirectory);
 
-      if (Platform.isAndroid) {
-        setState(() => _status = 'Running SOFA locally on this device…');
-        contents = await _channel.invokeMethod<String>('align', {
-          'wavPath': _wavPath,
-          'labPath': _labPath,
-          'modelPath': _modelPath,
-          'configPath': _configPath,
-          'outputPath': outputPath,
-        }) ?? '';
-      } else if (Platform.isLinux) {
-        setState(() => _status = 'Running the local SOFA engine…');
-        final executableDir = File(Platform.resolvedExecutable).parent;
-        final engine = File('${executableDir.path}/vocalign-engine');
-        if (!engine.existsSync()) {
-          throw Exception('The Vocalign Linux engine was not found beside the app. Re-download the complete Linux build artifact.');
+      var succeeded = 0;
+      final failures = <String>[];
+      for (var index = 0; index < pairs.length; index++) {
+        final pair = pairs[index];
+        if (!mounted) return;
+        setState(() {
+          _status = 'Aligning ${index + 1}/${pairs.length}: ${pair.key}';
+        });
+        try {
+          final tempOutput = File(
+            '${workDirectory.path}/aligned-${index + 1}.lab',
+          );
+          final contents = await _runSingleAlignment(pair, tempOutput.path);
+          if (contents.trim().isEmpty) {
+            throw Exception('The alignment engine returned an empty LAB.');
+          }
+          await pair.lab.writeAsString(contents, flush: true);
+          succeeded++;
+        } catch (e) {
+          failures.add('${pair.key}: ${e.toString().replaceFirst('Exception: ', '')}');
         }
-        final result = await Process.run(
-          engine.path,
-          [
-            'align',
-            '--wav', _wavPath!,
-            '--lab', _labPath!,
-            '--model', _modelPath!,
-            '--config', _configPath!,
-            '--output', outputPath,
-          ],
-          runInShell: false,
-        );
-        if (result.exitCode != 0) {
-          throw Exception((result.stderr as String).trim().isEmpty
-              ? 'Alignment engine exited with code ${result.exitCode}.'
-              : (result.stderr as String).trim());
-        }
-        contents = await File(outputPath).readAsString();
-      } else {
-        throw UnsupportedError('Vocalign alignment is currently supported on Android and Linux.');
       }
 
-      if (contents.trim().isEmpty) throw Exception('SOFA returned an empty label file.');
+      if (succeeded == 0) {
+        throw Exception(
+          'None of the ${pairs.length} pairs could be aligned. First error: ${failures.isEmpty ? 'Unknown alignment error.' : failures.first}',
+        );
+      }
+
+      final report = StringBuffer()
+        ..writeln('Vocalign alignment report')
+        ..writeln('Successful: $succeeded/${pairs.length}')
+        ..writeln('Failed: ${failures.length}');
+      if (failures.isNotEmpty) {
+        report
+          ..writeln()
+          ..writeln('Files that were not aligned (their original LAB files were kept):');
+        for (final failure in failures) {
+          report.writeln('- $failure');
+        }
+      }
+      await File('${inputDirectory.path}/Vocalign-report.txt')
+          .writeAsString(report.toString(), flush: true);
+
+      if (!mounted) return;
+      setState(() => _status = 'Packing aligned files into a ZIP…');
+      final outputZip = File(
+        '${workDirectory.path}/${_baseName(_zipName ?? 'audio')}_aligned.zip',
+      );
+      final encoder = ZipFileEncoder();
+      encoder.create(outputZip.path);
+      await encoder.addDirectory(inputDirectory, includeDirName: false);
+      await encoder.close();
+
+      final saved = await FilePicker.saveFileFromStream(
+        dialogTitle: 'Save aligned Vocalign ZIP',
+        fileName: outputZip.uri.pathSegments.last,
+        mimeType: 'application/zip',
+        data: outputZip.openRead().map(Uint8List.fromList),
+      );
       if (!mounted) return;
       setState(() {
-        _outputText = contents;
-        _outputName = '${_baseName(_wavName ?? 'aligned')}.lab';
-        _status = 'Alignment finished. Review the timed LAB before using it.';
+        _resultSummary = '$succeeded of ${pairs.length} files aligned';
+        _status = saved == null
+            ? 'Alignment finished. ZIP export was cancelled.'
+            : 'Finished. Aligned ZIP saved to ${saved.toString()}.';
+        if (failures.isNotEmpty) {
+          _status += ' See Vocalign-report.txt inside the ZIP for skipped files.';
+        }
       });
     } on PlatformException catch (e) {
       _showError(e.message ?? e.code);
     } catch (e) {
       _showError(e.toString().replaceFirst('Exception: ', ''));
     } finally {
+      if (workDirectory != null && await workDirectory.exists()) {
+        try {
+          await workDirectory.delete(recursive: true);
+        } catch (_) {
+          // Temporary cleanup should not hide an alignment/export result.
+        }
+      }
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -260,24 +436,6 @@ class _AlignmentPageState extends State<AlignmentPage> {
   String _baseName(String name) {
     final index = name.lastIndexOf('.');
     return index > 0 ? name.substring(0, index) : name;
-  }
-
-  Future<void> _saveOutput() async {
-    final contents = _outputText;
-    if (contents == null) return;
-    try {
-      final saved = await FilePicker.saveFile(
-        dialogTitle: 'Save timed phoneme LAB',
-        fileName: _outputName ?? 'aligned.lab',
-        bytes: Uint8List.fromList(utf8.encode(contents)),
-      );
-      if (!mounted) return;
-      if (saved != null) {
-        setState(() => _status = 'Saved timed LAB: $saved');
-      }
-    } catch (e) {
-      _showError('Could not save output: $e');
-    }
   }
 
   void _showError(String message) {
@@ -307,11 +465,11 @@ class _AlignmentPageState extends State<AlignmentPage> {
             onPressed: () => showAboutDialog(
               context: context,
               applicationName: 'Vocalign',
-              applicationVersion: '0.1.0',
+              applicationVersion: '0.2.0',
               applicationLegalese: 'A community Flutter frontend for SOFA singing forced alignment.',
               children: const [
                 SizedBox(height: 12),
-                Text('Vocalign aligns an existing phoneme sequence to a singing WAV. It does not generate phonemes from lyrics or synthesize vocals.'),
+                Text('Vocalign aligns the phonemes in your LAB files to singing audio. It does not create phonemes from lyrics or synthesize vocals.'),
               ],
             ),
             icon: const Icon(Icons.info_outline),
@@ -334,8 +492,11 @@ class _AlignmentPageState extends State<AlignmentPage> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Give SOFA a WAV and an untimed phoneme LAB. Vocalign estimates when each phoneme is sung — entirely on your device.',
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: scheme.onSurfaceVariant, height: 1.45),
+                'Choose one ZIP containing matching WAV and untimed phoneme LAB files. Vocalign aligns every pair and returns one ZIP with the timed LAB files.',
+                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                  height: 1.45,
+                ),
               ),
               const SizedBox(height: 22),
               _ModelCard(
@@ -346,30 +507,52 @@ class _AlignmentPageState extends State<AlignmentPage> {
                 onConfig: () => _installModelFile(isModel: false),
               ),
               const SizedBox(height: 16),
-              Text('INPUT FILES', style: Theme.of(context).textTheme.labelLarge?.copyWith(letterSpacing: 1.2, color: scheme.primary)),
-              const SizedBox(height: 10),
-              _FileCard(
-                icon: Icons.graphic_eq_rounded,
-                title: 'Singing audio',
-                subtitle: _wavName ?? 'Choose a PCM WAV file',
-                selected: _wavPath != null,
-                onTap: _busy ? null : _pickAudio,
+              Text(
+                'INPUT PACKAGE',
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                  letterSpacing: 1.2,
+                  color: scheme.primary,
+                ),
               ),
               const SizedBox(height: 10),
               _FileCard(
-                icon: Icons.subtitles_rounded,
-                title: 'Untimed phoneme LAB',
-                subtitle: _labName ?? 'Choose a phoneme sequence (no timestamps)',
-                selected: _labPath != null,
-                onTap: _busy ? null : _pickLab,
+                icon: Icons.folder_zip_rounded,
+                title: 'WAV + LAB ZIP',
+                subtitle: _zipName ?? 'Choose a ZIP containing matching file pairs',
+                selected: _zipPath != null,
+                onTap: _busy ? null : _pickZip,
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1A1C26),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('ZIP example', style: TextStyle(color: scheme.onSurfaceVariant, fontWeight: FontWeight.w700, fontSize: 12)),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'song1.wav\nsong1.lab\nsong2.wav\nsong2.lab',
+                      style: TextStyle(fontFamily: 'monospace', height: 1.5),
+                    ),
+                    const SizedBox(height: 7),
+                    Text(
+                      'Each WAV must have a .lab with the same name. LAB files should contain untimed DiffSinger-style phoneme tokens.',
+                      style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12, height: 1.4),
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 16),
               FilledButton.icon(
-                onPressed: _canAlign ? _align : null,
+                onPressed: _canAlign ? _alignZip : null,
                 icon: _busy
                     ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
                     : const Icon(Icons.align_horizontal_left_rounded),
-                label: Text(_busy ? 'Aligning…' : 'Align phonemes'),
+                label: Text(_busy ? 'Working…' : 'Align ZIP and export'),
                 style: FilledButton.styleFrom(
                   minimumSize: const Size.fromHeight(54),
                   textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
@@ -377,41 +560,26 @@ class _AlignmentPageState extends State<AlignmentPage> {
               ),
               const SizedBox(height: 14),
               _StatusCard(status: _status, error: _error, busy: _busy),
-              if (_outputText != null) ...[
-                const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Expanded(child: Text('TIMED LAB OUTPUT', style: Theme.of(context).textTheme.labelLarge?.copyWith(letterSpacing: 1.2, color: scheme.primary))),
-                    Text('${_outputText!.trim().split('\n').length} intervals', style: Theme.of(context).textTheme.labelMedium?.copyWith(color: scheme.onSurfaceVariant)),
-                  ],
-                ),
-                const SizedBox(height: 9),
+              if (_resultSummary != null) ...[
+                const SizedBox(height: 14),
                 Container(
-                  constraints: const BoxConstraints(maxHeight: 260),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0C0D12),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: scheme.outlineVariant.withValues(alpha: 0.4)),
-                  ),
                   padding: const EdgeInsets.all(14),
-                  child: SingleChildScrollView(
-                    child: SelectableText(
-                      _outputText!,
-                      style: const TextStyle(fontFamily: 'monospace', fontSize: 12.5, height: 1.5),
-                    ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF172A25),
+                    borderRadius: BorderRadius.circular(14),
                   ),
-                ),
-                const SizedBox(height: 12),
-                FilledButton.tonalIcon(
-                  onPressed: _saveOutput,
-                  icon: const Icon(Icons.save_alt_rounded),
-                  label: const Text('Save timed LAB'),
-                  style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.check_circle_rounded, color: Colors.greenAccent),
+                      const SizedBox(width: 10),
+                      Expanded(child: Text(_resultSummary!, style: const TextStyle(fontWeight: FontWeight.w700))),
+                    ],
+                  ),
                 ),
               ],
-              const SizedBox(height: 24),
+              const SizedBox(height: 22),
               Text(
-                'Vocalign uses SOFA for alignment. It does not train models, export ONNX files, or replace DiffSinger.',
+                'The returned ZIP keeps the WAV files and replaces each successfully aligned LAB with its timed version.',
                 style: Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
                 textAlign: TextAlign.center,
               ),

@@ -12,7 +12,7 @@ Both app backends currently downmix channels by averaging and use linear interpo
 
 ## Clip duration and memory
 
-The app aligns one clip at a time and does not segment long recordings automatically. Start with short clips. The model's memory use grows with the input length and phoneme sequence length.
+Vocalign accepts multiple WAV/LAB pairs in one ZIP and processes them sequentially, one clip at a time. It does not segment long recordings automatically. Start with short clips. The model's memory use grows with the input length and phoneme sequence length.
 
 ## Silence handling
 

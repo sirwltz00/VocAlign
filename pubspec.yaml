@@ -1,13 +1,14 @@
 name: vocalign
 description: A local Flutter frontend for SOFA singing phoneme alignment.
 publish_to: "none"
-version: 0.1.0+1
+version: 0.2.0+2
 
 environment:
   sdk: '>=3.10.0 <4.0.0'
   flutter: '>=3.50.0'
 
 dependencies:
+  archive: ^4.7.1
   flutter:
     sdk: flutter
   file_picker: ^13.6.3
