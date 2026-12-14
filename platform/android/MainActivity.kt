@@ -5,6 +5,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -48,9 +49,15 @@ class MainActivity : FlutterActivity() {
                         )
                         Handler(Looper.getMainLooper()).post { result.success(output) }
                     } catch (error: Throwable) {
-                        val message = error.message ?: error.javaClass.simpleName
+                        // Keep the full exception in logcat; the concise cause chain is
+                        // also returned to Flutter so failures are diagnosable on-device.
+                        Log.e("Vocalign", "SOFA alignment failed", error)
+                        val causes = generateSequence(error) { it.cause }.take(6).toList()
+                        val message = causes.joinToString(" <- ") { cause ->
+                            "${cause.javaClass.simpleName}: ${cause.message ?: "(no message)"}"
+                        }
                         Handler(Looper.getMainLooper()).post {
-                            result.error("SOFA_ALIGNMENT_FAILED", message, null)
+                            result.error("SOFA_ALIGNMENT_FAILED", message, error.stackTraceToString())
                         }
                     }
                 }.start()
@@ -63,138 +70,164 @@ private object SofaAligner {
     private const val MIN_SP_LENGTH = 0.1f
 
     fun align(wavFile: File, labFile: File, modelFile: File, configFile: File, outputFile: File): String {
-        require(wavFile.isFile) { "WAV file not found." }
-        require(labFile.isFile) { "LAB file not found." }
-        require(modelFile.isFile) { "SOFA ONNX model not found. Install the model first." }
-        require(configFile.isFile) { "SOFA config.yaml not found. Install the matching config too." }
-
-        val config = Yaml(SafeConstructor(LoaderOptions())).load<Any>(configFile.readText(Charsets.UTF_8)) as? Map<*, *>
-            ?: error("config.yaml is not a valid SOFA YAML config.")
-        val melConfig = config["melspec_config"] as? Map<*, *>
-            ?: error("config.yaml is missing melspec_config.")
-        val rawVocab = config["vocab"] as? Map<*, *>
-            ?: error("config.yaml is missing vocab.")
-        val sampleRate = (melConfig["sample_rate"] as? Number)?.toInt()
-            ?: error("SOFA config is missing melspec_config.sample_rate.")
-        val hopLength = (melConfig["hop_length"] as? Number)?.toInt()
-            ?: error("SOFA config is missing melspec_config.hop_length.")
-        val scaleFactor = (melConfig["scale_factor"] as? Number)?.toInt()
-            ?: error("SOFA config is missing melspec_config.scale_factor.")
-        require(sampleRate > 0 && hopLength > 0 && scaleFactor > 0) { "SOFA audio settings are invalid." }
-
-        val vocab = mutableMapOf<String, Int>()
-        rawVocab.forEach { (key, value) ->
-            if (key != null && value is Number && key.toString() != "<vocab_size>") {
-                vocab[key.toString()] = value.toInt()
-            }
-        }
-        require(vocab.containsKey("SP")) { "This model vocabulary does not contain SOFA's SP token." }
-        require(vocab["SP"] == 0) { "This SOFA model expects SP to have vocabulary ID 0." }
-        val vocabSize = (rawVocab["<vocab_size>"] as? Number)?.toInt()
-            ?: ((vocab.values.maxOrNull() ?: 0) + 1)
-        require(vocabSize > 0) { "SOFA vocabulary size is invalid." }
-
-        val tokens = labFile.readText(Charsets.UTF_8).trim().split(Regex("\\s+")).filter { it.isNotBlank() && it != "SP" }
-        require(tokens.isNotEmpty()) { "The input LAB has no phoneme tokens." }
-        val missing = tokens.filter { !vocab.containsKey(it) }.distinct()
-        require(missing.isEmpty()) {
-            "Phonemes not found in this model's vocabulary: ${missing.take(12).joinToString(", ")}${if (missing.size > 12) "…" else ""}"
-        }
-        val phonemes = ArrayList<String>(tokens.size * 2 + 1)
-        phonemes.add("SP")
-        tokens.forEach { phonemes.add(it); phonemes.add("SP") }
-        val phonemeIds = LongArray(phonemes.size) { index ->
-            (vocab[phonemes[index]] ?: error("The model vocabulary is missing SP." )).toLong()
-        }
-
-        val audio = readWavMono(wavFile)
-        val waveform = resampleLinear(audio.samples, audio.sampleRate, sampleRate)
-        require(waveform.isNotEmpty()) { "The selected WAV file is empty." }
-        val duration = waveform.size.toDouble() / sampleRate.toDouble()
-        val numFrames = ((duration * scaleFactor * sampleRate + 0.5) / hopLength).toInt()
-        require(numFrames > 1) { "The audio clip is too short for SOFA." }
-
-        val env = OrtEnvironment.getEnvironment()
-        val sessionOptions = OrtSession.SessionOptions()
-        sessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        val session = env.createSession(modelFile.absolutePath, sessionOptions)
+        var stage = "checking input files"
         try {
-            require(session.inputNames.containsAll(setOf("waveform", "num_frames", "ph_seq_id"))) {
-                "This ONNX file is not a compatible SOFA alignment model."
+            require(wavFile.isFile) { "WAV file not found." }
+            require(labFile.isFile) { "LAB file not found." }
+            require(modelFile.isFile) { "SOFA ONNX model not found. Install the model first." }
+            require(configFile.isFile) { "SOFA config.yaml not found. Install the matching config too." }
+
+            stage = "parsing config.yaml"
+            val config = Yaml(SafeConstructor(LoaderOptions())).load<Any>(configFile.readText(Charsets.UTF_8)) as? Map<*, *>
+                ?: error("config.yaml is not a valid SOFA YAML config.")
+            val melConfig = config["melspec_config"] as? Map<*, *>
+                ?: error("config.yaml is missing melspec_config.")
+            val rawVocab = config["vocab"] as? Map<*, *>
+                ?: error("config.yaml is missing vocab.")
+            val sampleRate = (melConfig["sample_rate"] as? Number)?.toInt()
+                ?: error("SOFA config is missing melspec_config.sample_rate.")
+            val hopLength = (melConfig["hop_length"] as? Number)?.toInt()
+                ?: error("SOFA config is missing melspec_config.hop_length.")
+            val scaleFactor = (melConfig["scale_factor"] as? Number)?.toInt()
+                ?: error("SOFA config is missing melspec_config.scale_factor.")
+            require(sampleRate > 0 && hopLength > 0 && scaleFactor > 0) { "SOFA audio settings are invalid." }
+
+            val vocab = mutableMapOf<String, Int>()
+            rawVocab.forEach { (key, value) ->
+                if (key != null && value is Number && key.toString() != "<vocab_size>") {
+                    vocab[key.toString()] = value.toInt()
+                }
             }
-            val audioBuffer = ByteBuffer.allocateDirect(waveform.size * 4)
-                .order(ByteOrder.nativeOrder()).asFloatBuffer()
-            audioBuffer.put(waveform).rewind()
-            val frameBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).asLongBuffer()
-            frameBuffer.put(numFrames.toLong()).rewind()
-            val phoneBuffer = ByteBuffer.allocateDirect(phonemeIds.size * 8)
-                .order(ByteOrder.nativeOrder()).asLongBuffer()
-            phoneBuffer.put(phonemeIds).rewind()
+            require(vocab.containsKey("SP")) { "This model vocabulary does not contain SOFA's SP token." }
+            require(vocab["SP"] == 0) { "This SOFA model expects SP to have vocabulary ID 0." }
+            // Keep Android identical to the Python engine: derive the dimension from
+            // the actual token IDs instead of trusting optional metadata in the YAML.
+            val vocabSize = (vocab.values.maxOrNull() ?: -1) + 1
+            require(vocabSize > 0) { "SOFA vocabulary size is invalid." }
 
-            val audioTensor = OnnxTensor.createTensor(env, audioBuffer, longArrayOf(1, waveform.size.toLong()))
-            val frameTensor = OnnxTensor.createTensor(env, frameBuffer, longArrayOf())
-            val phoneTensor = OnnxTensor.createTensor(env, phoneBuffer, longArrayOf(1, phonemeIds.size.toLong()))
+            stage = "reading phoneme LAB and checking the model vocabulary"
+            val tokens = labFile.readText(Charsets.UTF_8).removePrefix("\uFEFF").trim()
+                .split(Regex("\\s+")).filter { it.isNotBlank() && it != "SP" }
+            require(tokens.isNotEmpty()) { "The input LAB has no phoneme tokens." }
+            val missing = tokens.filter { !vocab.containsKey(it) }.distinct()
+            require(missing.isEmpty()) {
+                "Phonemes not found in this model's vocabulary: ${missing.take(12).joinToString(", ")}${if (missing.size > 12) "…" else ""}"
+            }
+            val phonemes = ArrayList<String>(tokens.size * 2 + 1)
+            phonemes.add("SP")
+            tokens.forEach { phonemes.add(it); phonemes.add("SP") }
+            val phonemeIds = LongArray(phonemes.size) { index ->
+                (vocab[phonemes[index]] ?: error("The model vocabulary is missing SP." )).toLong()
+            }
+
+            stage = "reading WAV audio"
+            val audio = readWavMono(wavFile)
+            stage = "resampling WAV audio to the model sample rate"
+            val waveform = resampleLinear(audio.samples, audio.sampleRate, sampleRate)
+            require(waveform.isNotEmpty()) { "The selected WAV file is empty." }
+            val duration = waveform.size.toDouble() / sampleRate.toDouble()
+            val numFrames = ((duration * scaleFactor * sampleRate + 0.5) / hopLength).toInt()
+            require(numFrames > 1) { "The audio clip is too short for SOFA." }
+
+            stage = "initializing ONNX Runtime and loading the model"
+            val env = OrtEnvironment.getEnvironment()
+            val sessionOptions = OrtSession.SessionOptions()
+            sessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            val session = env.createSession(modelFile.absolutePath, sessionOptions)
             try {
-                val inputs = mapOf(
-                    "waveform" to audioTensor,
-                    "num_frames" to frameTensor,
-                    "ph_seq_id" to phoneTensor
-                )
-                val predictions = session.run(inputs)
-                try {
-                    val edgeDiff = flatten(predictions.get("edge_diff").get().value).map { it.toFloat() }.toFloatArray()
-                    val edgeProb = flatten(predictions.get("edge_prob").get().value).map { it.toFloat() }.toFloatArray()
-                    val rawPhProb = flatten(predictions.get("ph_prob_log").get().value).map { it.toFloat() }.toFloatArray()
-                    require(rawPhProb.size % vocabSize == 0) {
-                        "SOFA output size does not match the vocabulary in config.yaml. Make sure the ONNX model and config come from the same export."
-                    }
-                    val timeFrames = rawPhProb.size / vocabSize
-                    require(edgeDiff.size == timeFrames && edgeProb.size == timeFrames) {
-                        "SOFA returned inconsistent output frame counts."
-                    }
-                    val matrix = Array(timeFrames) { t ->
-                        FloatArray(vocabSize) { v -> rawPhProb[t * vocabSize + v] }
-                    }
-                    val (phoneIndexes, boundaryFrames) = decode(phonemeIds.map { it.toInt() }.toIntArray(), matrix, edgeProb)
-                    val frameLength = hopLength.toFloat() / (sampleRate.toFloat() * scaleFactor.toFloat())
-                    val boundaries = FloatArray(boundaryFrames.size + 1)
-                    for (i in boundaryFrames.indices) {
-                        val fractional = (edgeDiff[boundaryFrames[i]] / 2f).coerceIn(-0.5f, 0.5f)
-                        boundaries[i] = frameLength * (boundaryFrames[i].toFloat() + fractional)
-                    }
-                    boundaries[boundaries.lastIndex] = frameLength * timeFrames.toFloat()
+                stage = "checking SOFA ONNX input and output names"
+                val requiredInputs = setOf("waveform", "num_frames", "ph_seq_id")
+                require(session.inputNames.containsAll(requiredInputs)) {
+                    "This ONNX file is not a compatible SOFA aligner. Missing inputs: ${requiredInputs - session.inputNames}. Available: ${session.inputNames.joinToString()}"
+                }
+                val requiredOutputs = setOf("edge_diff", "edge_prob", "ph_prob_log")
+                require(session.outputNames.containsAll(requiredOutputs)) {
+                    "This ONNX file is missing SOFA outputs: ${requiredOutputs - session.outputNames}. Available: ${session.outputNames.joinToString()}"
+                }
+                stage = "preparing ONNX input tensors"
+                val audioBuffer = ByteBuffer.allocateDirect(waveform.size * 4)
+                    .order(ByteOrder.nativeOrder()).asFloatBuffer()
+                audioBuffer.put(waveform).rewind()
+                val frameBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).asLongBuffer()
+                frameBuffer.put(numFrames.toLong()).rewind()
+                val phoneBuffer = ByteBuffer.allocateDirect(phonemeIds.size * 8)
+                    .order(ByteOrder.nativeOrder()).asLongBuffer()
+                phoneBuffer.put(phonemeIds).rewind()
 
-                    val alignedPhones = mutableListOf<String>()
-                    val alignedIntervals = mutableListOf<FloatArray>()
-                    for (i in phoneIndexes.indices) {
-                        val phone = phonemes[phoneIndexes[i]]
-                        if (phone == "SP") continue
-                        alignedPhones.add(phone)
-                        alignedIntervals.add(floatArrayOf(max(0f, boundaries[i]), max(0f, boundaries[i + 1])))
-                    }
-                    val final = addSilenceAndFill(alignedPhones, alignedIntervals, duration.toFloat())
-                    val text = buildString {
-                        final.first.forEachIndexed { index, phone ->
-                            val interval = final.second[index]
-                            val start = max(0L, (interval[0].toDouble() * HTK_TICKS_PER_SECOND).toLong())
-                            val end = max(start, (interval[1].toDouble() * HTK_TICKS_PER_SECOND).toLong())
-                            append(start).append(' ').append(end).append(' ').append(phone).append('\n')
+                val audioTensor = OnnxTensor.createTensor(env, audioBuffer, longArrayOf(1, waveform.size.toLong()))
+                val frameTensor = OnnxTensor.createTensor(env, frameBuffer, longArrayOf())
+                val phoneTensor = OnnxTensor.createTensor(env, phoneBuffer, longArrayOf(1, phonemeIds.size.toLong()))
+                try {
+                    val inputs = mapOf(
+                        "waveform" to audioTensor,
+                        "num_frames" to frameTensor,
+                        "ph_seq_id" to phoneTensor
+                    )
+                    stage = "running ONNX inference"
+                    val predictions = session.run(inputs)
+                    stage = "reading SOFA model predictions"
+                    try {
+                        val edgeDiff = flatten(predictions.get("edge_diff").get().value).map { it.toFloat() }.toFloatArray()
+                        val edgeProb = flatten(predictions.get("edge_prob").get().value).map { it.toFloat() }.toFloatArray()
+                        val rawPhProb = flatten(predictions.get("ph_prob_log").get().value).map { it.toFloat() }.toFloatArray()
+                        require(rawPhProb.size % vocabSize == 0) {
+                            "SOFA output size does not match the vocabulary in config.yaml. Make sure the ONNX model and config come from the same export."
                         }
+                        val timeFrames = rawPhProb.size / vocabSize
+                        require(edgeDiff.size == timeFrames && edgeProb.size == timeFrames) {
+                            "SOFA returned inconsistent output frame counts."
+                        }
+                        stage = "decoding phoneme boundaries"
+                        val matrix = Array(timeFrames) { t ->
+                            FloatArray(vocabSize) { v -> rawPhProb[t * vocabSize + v] }
+                        }
+                        val (phoneIndexes, boundaryFrames) = decode(phonemeIds.map { it.toInt() }.toIntArray(), matrix, edgeProb)
+                        val frameLength = hopLength.toFloat() / (sampleRate.toFloat() * scaleFactor.toFloat())
+                        val boundaries = FloatArray(boundaryFrames.size + 1)
+                        for (i in boundaryFrames.indices) {
+                            val fractional = (edgeDiff[boundaryFrames[i]] / 2f).coerceIn(-0.5f, 0.5f)
+                            boundaries[i] = frameLength * (boundaryFrames[i].toFloat() + fractional)
+                        }
+                        boundaries[boundaries.lastIndex] = frameLength * timeFrames.toFloat()
+
+                        val alignedPhones = mutableListOf<String>()
+                        val alignedIntervals = mutableListOf<FloatArray>()
+                        for (i in phoneIndexes.indices) {
+                            val phone = phonemes[phoneIndexes[i]]
+                            if (phone == "SP") continue
+                            alignedPhones.add(phone)
+                            alignedIntervals.add(floatArrayOf(max(0f, boundaries[i]), max(0f, boundaries[i + 1])))
+                        }
+                        val final = addSilenceAndFill(alignedPhones, alignedIntervals, duration.toFloat())
+                        val text = buildString {
+                            final.first.forEachIndexed { index, phone ->
+                                val interval = final.second[index]
+                                val start = max(0L, (interval[0].toDouble() * HTK_TICKS_PER_SECOND).toLong())
+                                val end = max(start, (interval[1].toDouble() * HTK_TICKS_PER_SECOND).toLong())
+                                append(start).append(' ').append(end).append(' ').append(phone).append('\n')
+                            }
+                        }
+                        stage = "writing aligned LAB output"
+                        outputFile.parentFile?.mkdirs()
+                        outputFile.writeText(text, Charsets.UTF_8)
+                        return text
+                    } finally {
+                        predictions.close()
                     }
-                    outputFile.parentFile?.mkdirs()
-                    outputFile.writeText(text, Charsets.UTF_8)
-                    return text
                 } finally {
-                    predictions.close()
+                    audioTensor.close()
+                    frameTensor.close()
+                    phoneTensor.close()
                 }
             } finally {
-                audioTensor.close()
-                frameTensor.close()
-                phoneTensor.close()
+                session.close()
+                sessionOptions.close()
             }
-        } finally {
-            session.close()
-            sessionOptions.close()
+        } catch (error: Throwable) {
+            throw IllegalStateException(
+                "Failed while $stage: ${error.javaClass.simpleName}: ${error.message ?: "(no message)"}",
+                error
+            )
         }
     }
 

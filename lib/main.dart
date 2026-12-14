@@ -416,7 +416,14 @@ class _AlignmentPageState extends State<AlignmentPage> {
         }
       });
     } on PlatformException catch (e) {
-      _showError(e.message ?? e.code);
+      final details = e.details;
+      final trace = details is String
+          ? details.split('\n').take(8).join('\n')
+          : null;
+      final diagnostic = e.message ?? e.code;
+      _showError(trace == null || trace.isEmpty
+          ? diagnostic
+          : '$diagnostic\n\nDiagnostic trace:\n$trace');
     } catch (e) {
       _showError(e.toString().replaceFirst('Exception: ', ''));
     } finally {
@@ -463,7 +470,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
             onPressed: () => showAboutDialog(
               context: context,
               applicationName: 'Vocalign',
-              applicationVersion: '0.2.0',
+              applicationVersion: '0.2.2',
               applicationLegalese: 'A community Flutter frontend for SOFA singing forced alignment.',
               children: const [
                 SizedBox(height: 12),

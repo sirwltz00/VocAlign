@@ -1,10 +1,1 @@
-# Build fix notes
-
-This package includes the Kotlin compile fix for the Android APK build failure
-reported in GitHub Actions run 49271068393.
-
-`platform/android/MainActivity.kt` uses Kotlin's `ln()` function when computing
-SOFA edge log probabilities. The source now imports `kotlin.math.ln` so those
-calls resolve during `:app:compileReleaseKotlin`.
-
-No model checkpoint, ONNX file, or application behavior was changed.
+# Vocalign 0.2.2 build notes\n\n- Android imports `kotlin.math.ln` for the SOFA edge-probability decoder.\n- Android alignment errors now report the failing stage, exception type, cause chain, and a short diagnostic trace; full stack traces are also written to Android logcat under `Vocalign`.\n- Android uses the same vocabulary-size calculation as the Python/Linux inference engine.\n- Android CI creates ABI-split APKs to avoid including unused ONNX Runtime native libraries in every download.\n- The Linux desktop job is pinned to Ubuntu 24.04 because the Ubuntu 26.04 runner image had a Microsoft apt repository 403 before build setup.\n\nNote: runtime alignment must still be tested with the same SOFA model, config, WAV, and LAB files used on-device. The diagnostic update is intended to make any remaining runtime issue actionable.\n

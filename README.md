@@ -62,3 +62,13 @@ The output LAB files use timed HTK-style intervals, with timestamps in 100-nanos
 - Use the phoneme notation expected by your installed SOFA model.
 - Use WAV files at the sample rate expected by your model when possible.
 - If Vocalign reports missing phonemes, check that the LAB tokens match the model's vocabulary.
+
+## Android APK downloads
+
+The Actions build publishes one APK per processor architecture to avoid bundling all ONNX Runtime native libraries into one oversized universal APK:
+
+- `app-arm64-v8a-release.apk`: most modern Android phones and tablets.
+- `app-armeabi-v7a-release.apk`: older 32-bit ARM devices.
+- `app-x86_64-release.apk`: x86-64 Android devices and compatible emulators.
+
+Install only the APK matching the device architecture. Do not install all three.
