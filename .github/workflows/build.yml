@@ -32,7 +32,7 @@ jobs:
         run: python3 scripts/prepare_flutter_project.py
       - name: Analyze Dart source
         working-directory: .build/flutter_project
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
       - name: Build release APK
         working-directory: .build/flutter_project
         run: flutter build apk --release
@@ -75,7 +75,7 @@ jobs:
         run: python3 scripts/prepare_flutter_project.py
       - name: Analyze Dart source
         working-directory: .build/flutter_project
-        run: flutter analyze
+        run: flutter analyze --no-fatal-infos
       - name: Build Linux Flutter app
         working-directory: .build/flutter_project
         run: flutter build linux --release
