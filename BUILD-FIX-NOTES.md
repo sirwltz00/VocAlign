@@ -42,3 +42,10 @@ The R8 missing-class diagnosis is based on the 2026-12-15 Actions log. A new And
 - Bump the app version to `0.2.9+11`.
 
 The converter targets Japanese lyrics. Kanji readings and lyric-specific pronunciations can be ambiguous; users should review the editable phoneme preview before export. Generated tokens are checked against the installed model vocabulary, but vocabulary presence alone cannot guarantee a model's phonetic convention is a perfect linguistic match.
+
+
+# VocAlign 0.2.9+12 — Lyrics-to-LAB analyzer fix
+
+- Remove the repeated `じゃ`, `じゅ`, and `じょ` keys from the Japanese kana-to-mora map in `lib/lyrics_to_lab.dart`. The duplicates caused Dart analyzer `equal_keys_in_const_map` errors in both Android and Linux jobs, stopping CI before tests or packaging.
+- Preserve the canonical `じゃ` / `じゅ` / `じょ` entries in the preceding map row.
+- Bump the package build number to `0.2.9+12`.
