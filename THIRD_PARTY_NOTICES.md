@@ -6,7 +6,7 @@
 - Copyright: Copyright (c) 2023 suco
 - License: MIT
 
-Vocalign's SOFA inference adapters follow the upstream SOFA ONNX input/output conventions, phoneme-sequence construction, boundary decoder, and HTK label time-unit convention. The original SOFA project is distributed under the MIT License:
+VocAlign's SOFA inference adapters follow the upstream SOFA ONNX input/output conventions, phoneme-sequence construction, boundary decoder, and HTK label time-unit convention. The original SOFA project is distributed under the MIT License:
 
 > MIT License
 >

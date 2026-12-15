@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem with the Vocalign app or build.
+description: Report a problem with the VocAlign app or build.
 title: "[Bug]: "
 labels: [bug]
 body:

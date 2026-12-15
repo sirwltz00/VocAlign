@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve Vocalign.
+Thanks for helping improve VocAlign.
 
 - Keep platform-specific inference changes consistent with the SOFA ONNX contract.
 - Add or update Python engine unit tests when changing decoder or LAB formatting behavior.

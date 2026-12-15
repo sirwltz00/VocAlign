@@ -1,11 +1,9 @@
-# Vocalign 0.2.4 build notes
+# VocAlign 0.2.5 build notes
 
-- Fix Android SnakeYAML startup under R8 by keeping the two SnakeYAML classes that derive logger names from `Class.getPackage().getName()` in their original packages: `TypeDescription` and `PropertySubstitute`.
+- Fix the Android release build's R8 missing-class failure for `java.beans` symbols referenced by SnakeYAML 2.5. Android does not provide JavaBeans introspection; SnakeYAML detects Android and uses its field-access fallback. The Android ProGuard rules now suppress warnings for the optional `java.beans` package while retaining the targeted package-preservation rules needed to prevent the earlier `Class.getPackage()` initialization crash.
 - Keep rules remain narrowly scoped; app-wide shrinking and obfuscation are not disabled.
-- Preserve the ONNX Runtime keep rule.
-- Retain Android all-file model/config picking, content-extension validation, ABI-split APK output, and the Ubuntu 24.04 Linux runner.
-- Android diagnostics continue to report the failing stage, exception cause chain, and stack trace.
+- Preserve the ONNX Runtime keep rule, ABI-split APK output, all-file model/config picking, and the Ubuntu 24.04 Linux runner.
+- Rebrand visible app surfaces to **VocAlign**, including the Android launcher icon, Android application label, Flutter app bar/About dialog, Linux window title, documentation, and generated alignment report filename.
+- Add the SVG vector master logo and wordmark under `assets/brand/`; derive PNG assets for Flutter and Android launcher densities.
 
-The failure reported on-device was a SnakeYAML class-initializer crash: Android returned a null `Package` for a class repackaged into the default package, and SnakeYAML called `getName()` on it. This patch preserves the original package for the affected classes.
-
-Note: the patch has been source-checked and Python engine tests can be run in CI. A new Android APK still needs to be built and tested on the device.
+The R8 missing-class diagnosis is based on the 2026-12-15 Actions log. A new Android APK and Linux bundle still need to be built by GitHub Actions and tested on-device.

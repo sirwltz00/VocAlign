@@ -51,7 +51,7 @@ class MainActivity : FlutterActivity() {
                     } catch (error: Throwable) {
                         // Keep the full exception in logcat; the concise cause chain is
                         // also returned to Flutter so failures are diagnosable on-device.
-                        Log.e("Vocalign", "SOFA alignment failed", error)
+                        Log.e("VocAlign", "SOFA alignment failed", error)
                         val causes = generateSequence(error) { it.cause }.take(6).toList()
                         val message = causes.joinToString(" <- ") { cause ->
                             "${cause.javaClass.simpleName}: ${cause.message ?: "(no message)"}"

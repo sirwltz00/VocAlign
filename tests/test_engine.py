@@ -12,7 +12,7 @@ assert spec and spec.loader
 spec.loader.exec_module(engine)
 
 
-class VocalignEngineTests(unittest.TestCase):
+class VocAlignEngineTests(unittest.TestCase):
     def test_phoneme_sequence_matches_sofa_phoneme_g2p_convention(self):
         with tempfile.TemporaryDirectory() as tmp:
             lab = pathlib.Path(tmp) / "demo.lab"

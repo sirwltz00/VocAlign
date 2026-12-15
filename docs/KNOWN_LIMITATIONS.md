@@ -12,11 +12,11 @@ Both app backends currently downmix channels by averaging and use linear interpo
 
 ## Clip duration and memory
 
-Vocalign accepts multiple WAV/LAB pairs in one ZIP and processes them sequentially, one clip at a time. It does not segment long recordings automatically. Start with short clips. The model's memory use grows with the input length and phoneme sequence length.
+VocAlign accepts multiple WAV/LAB pairs in one ZIP and processes them sequentially, one clip at a time. It does not segment long recordings automatically. Start with short clips. The model's memory use grows with the input length and phoneme sequence length.
 
 ## Silence handling
 
-Vocalign currently uses SOFA's no-op AP-detector path and then applies the core small-gap and SP interval behavior. Optional AP detection is not implemented in this MVP.
+VocAlign currently uses SOFA's no-op AP-detector path and then applies the core small-gap and SP interval behavior. Optional AP detection is not implemented in this MVP.
 
 ## Exported model compatibility
 

@@ -6,16 +6,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-void main() => runApp(const VocalignApp());
+void main() => runApp(const VocAlignApp());
 
-class VocalignApp extends StatelessWidget {
-  const VocalignApp({super.key});
+class VocAlignApp extends StatelessWidget {
+  const VocAlignApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     const seed = Color(0xFF8B80F9);
     return MaterialApp(
-      title: 'Vocalign',
+      title: 'VocAlign',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
@@ -311,10 +311,10 @@ class _AlignmentPageState extends State<AlignmentPage> {
     }
     if (Platform.isLinux) {
       final executableDir = File(Platform.resolvedExecutable).parent;
-      final engine = File('${executableDir.path}/vocalign-engine');
+      final engine = File('${executableDir.path}/VocAlign-engine');
       if (!engine.existsSync()) {
         throw Exception(
-          'The Vocalign Linux engine was not found beside the app. Download and extract the complete Linux app package.',
+          'The VocAlign Linux engine was not found beside the app. Download and extract the complete Linux app package.',
         );
       }
       final result = await Process.run(
@@ -337,7 +337,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
       }
       return await File(outputPath).readAsString();
     }
-    throw UnsupportedError('Vocalign alignment is currently supported on Android and Linux.');
+    throw UnsupportedError('VocAlign alignment is currently supported on Android and Linux.');
   }
 
   Future<void> _alignZip() async {
@@ -390,7 +390,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
       }
 
       final report = StringBuffer()
-        ..writeln('Vocalign alignment report')
+        ..writeln('VocAlign alignment report')
         ..writeln('Successful: $succeeded/${pairs.length}')
         ..writeln('Failed: ${failures.length}');
       if (failures.isNotEmpty) {
@@ -401,7 +401,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
           report.writeln('- $failure');
         }
       }
-      await File('${inputDirectory.path}/Vocalign-report.txt')
+      await File('${inputDirectory.path}/VocAlign-report.txt')
           .writeAsString(report.toString(), flush: true);
 
       if (!mounted) return;
@@ -415,7 +415,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
       await encoder.close();
 
       final saved = await FilePicker.saveFileFromStream(
-        dialogTitle: 'Save aligned Vocalign ZIP',
+        dialogTitle: 'Save aligned VocAlign ZIP',
         fileName: outputZip.uri.pathSegments.last,
         mimeType: 'application/zip',
         data: outputZip.openRead().map(Uint8List.fromList),
@@ -427,7 +427,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
             ? 'Alignment finished. ZIP export was cancelled.'
             : 'Finished. Aligned ZIP saved to ${saved.toString()}.';
         if (failures.isNotEmpty) {
-          _status += ' See Vocalign-report.txt inside the ZIP for skipped files.';
+          _status += ' See VocAlign-report.txt inside the ZIP for skipped files.';
         }
       });
     } on PlatformException catch (e) {
@@ -474,22 +474,22 @@ class _AlignmentPageState extends State<AlignmentPage> {
         titleSpacing: 20,
         title: const Row(
           children: [
-            Icon(Icons.graphic_eq_rounded, size: 27),
+            Image.asset('assets/brand/vocalign-mark.png', width: 32, height: 32),
             SizedBox(width: 10),
-            Text('Vocalign', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: -0.4)),
+            Text('VocAlign', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: -0.4)),
           ],
         ),
         actions: [
           IconButton(
-            tooltip: 'About Vocalign',
+            tooltip: 'About VocAlign',
             onPressed: () => showAboutDialog(
               context: context,
-              applicationName: 'Vocalign',
-              applicationVersion: '0.2.2',
+              applicationName: 'VocAlign',
+              applicationVersion: '0.2.5',
               applicationLegalese: 'A community Flutter frontend for SOFA singing forced alignment.',
               children: const [
                 SizedBox(height: 12),
-                Text('Vocalign aligns the phonemes in your LAB files to singing audio. It does not create phonemes from lyrics or synthesize vocals.'),
+                Text('VocAlign aligns the phonemes in your LAB files to singing audio. It does not create phonemes from lyrics or synthesize vocals.'),
               ],
             ),
             icon: const Icon(Icons.info_outline),
@@ -512,7 +512,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Choose one ZIP containing matching WAV and untimed phoneme LAB files. Vocalign aligns every pair and returns one ZIP with the timed LAB files.',
+                'Choose one ZIP containing matching WAV and untimed phoneme LAB files. VocAlign aligns every pair and returns one ZIP with the timed LAB files.',
                 style: Theme.of(context).textTheme.bodyLarge?.copyWith(
                   color: scheme.onSurfaceVariant,
                   height: 1.45,

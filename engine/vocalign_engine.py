@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SOFA ONNX inference adapter used by Vocalign's Linux build.
+"""SOFA ONNX inference adapter used by VocAlign's Linux build.
 
 This follows qiuqiao/SOFA's ONNX input, decoder, timing refinement, and HTK
 LAB conventions. It intentionally supports phoneme input (SOFA PhonemeG2P).
@@ -242,7 +242,7 @@ def align(wav_path: pathlib.Path, lab_path: pathlib.Path, model_path: pathlib.Pa
         import onnxruntime as ort
         import yaml
     except ImportError as exc:
-        raise RuntimeError("The Linux engine is missing runtime dependencies. Reinstall the complete Vocalign bundle.") from exc
+        raise RuntimeError("The Linux engine is missing runtime dependencies. Reinstall the complete VocAlign bundle.") from exc
     with config_path.open("r", encoding="utf-8") as stream:
         config = yaml.safe_load(stream)
     try:
@@ -340,7 +340,7 @@ def main() -> int:
         print(f"Timed phoneme LAB saved to: {args.output}")
         return 0
     except Exception as exc:  # surfaced to the Flutter UI
-        print(f"Vocalign: {exc}", file=sys.stderr)
+        print(f"VocAlign: {exc}", file=sys.stderr)
         return 2
 
 

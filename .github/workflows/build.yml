@@ -1,4 +1,4 @@
-name: Build Vocalign
+name: Build VocAlign
 
 on:
   push:
@@ -39,7 +39,7 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: vocalign-android-apks-by-abi
+          name: VocAlign-Android-APKs-by-ABI
           path: .build/flutter_project/build/app/outputs/flutter-apk/app-*-release.apk
           if-no-files-found: error
           retention-days: 30
@@ -81,16 +81,16 @@ jobs:
         run: flutter build linux --release
       - name: Package standalone SOFA inference engine
         run: |
-          pyinstaller --onefile --clean --name vocalign-engine \
+          pyinstaller --onefile --clean --name VocAlign-engine \
             --collect-all onnxruntime engine/vocalign_engine.py
-          cp dist/vocalign-engine .build/flutter_project/build/linux/x64/release/bundle/vocalign-engine
-          chmod +x .build/flutter_project/build/linux/x64/release/bundle/vocalign-engine
+          cp dist/VocAlign-engine .build/flutter_project/build/linux/x64/release/bundle/VocAlign-engine
+          chmod +x .build/flutter_project/build/linux/x64/release/bundle/VocAlign-engine
           cd .build/flutter_project/build/linux/x64/release
-          tar -czf "$GITHUB_WORKSPACE/vocalign-linux-x64.tar.gz" bundle
+          tar -czf "$GITHUB_WORKSPACE/VocAlign-linux-x64.tar.gz" bundle
       - name: Upload Linux bundle
         uses: actions/upload-artifact@v4
         with:
-          name: vocalign-linux-x64
-          path: vocalign-linux-x64.tar.gz
+          name: VocAlign-Linux-x64
+          path: VocAlign-linux-x64.tar.gz
           if-no-files-found: error
           retention-days: 30

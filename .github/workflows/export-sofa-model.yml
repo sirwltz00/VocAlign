@@ -1,4 +1,4 @@
-name: Export SOFA ONNX model (Linux)
+name: Export VocAlign SOFA ONNX model (Linux)
 
 on:
   workflow_dispatch:
@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
-      - name: Check out Vocalign
+      - name: Check out VocAlign
         uses: actions/checkout@v4
       - name: Set up Python 3.8 for upstream SOFA
         uses: actions/setup-python@v5
@@ -48,17 +48,17 @@ jobs:
       - name: Add model instructions and zip bundle
         run: |
           cat > model-bundle/README.txt <<'EOF'
-          Vocalign SOFA model bundle
+          VocAlign SOFA model bundle
 
           Keep model.onnx and config.yaml together. They were exported from the same SOFA checkpoint.
-          In Vocalign, install model.onnx and config.yaml as the alignment model.
+          In VocAlign, install model.onnx and config.yaml as the alignment model.
           This is a SOFA singing forced-alignment model, not a DiffSinger synthesis model.
           EOF
-          cd model-bundle && zip -9 "$GITHUB_WORKSPACE/vocalign-sofa-model.zip" model.onnx config.yaml README.txt
+          cd model-bundle && zip -9 "$GITHUB_WORKSPACE/VocAlign-sofa-model.zip" model.onnx config.yaml README.txt
       - name: Upload model bundle
         uses: actions/upload-artifact@v4
         with:
-          name: vocalign-sofa-model
-          path: vocalign-sofa-model.zip
+          name: VocAlign-SOFA-Model
+          path: VocAlign-sofa-model.zip
           if-no-files-found: error
           retention-days: 30
