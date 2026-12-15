@@ -35,6 +35,7 @@ The first time you use Vocalign, install both files from the same SOFA model exp
 - `config.yaml`
 
 On the Vocalign home screen, tap **Choose ONNX** and select `model.onnx`. Then tap **Choose config** and select its matching `config.yaml`.
+On Android, the picker opens **All files** so `.onnx`, `.yaml`, and `.yml` files are not hidden by an extension filter. Vocalign checks the selected filename after you choose it: the model slot accepts `.onnx`, and the config slot accepts `.yaml` or `.yml`. Other file types are rejected with an import error. A successful import confirms the file type and copy; model/config compatibility is checked when alignment runs.
 
 The ONNX model and config must belong together. The config contains the phoneme vocabulary and audio settings Vocalign needs to interpret the model correctly.
 

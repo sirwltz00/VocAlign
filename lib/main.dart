@@ -117,11 +117,26 @@ class _AlignmentPageState extends State<AlignmentPage> {
 
   Future<void> _installModelFile({required bool isModel}) async {
     try {
-      final picked = await FilePicker.pickFile(
-        type: FileType.custom,
-        allowedExtensions: isModel ? ['onnx'] : ['yaml', 'yml'],
-      );
+      // Android's Storage Access Framework can grey out otherwise valid files
+      // when FileType.custom/allowedExtensions is used. Let the user browse all
+      // files, then validate the selected filename in-app.
+      final picked = await FilePicker.pickFile(type: FileType.any);
       if (picked == null) return;
+
+      final dot = picked.name.lastIndexOf('.');
+      final extension = dot < 0 ? '' : picked.name.substring(dot + 1).toLowerCase();
+      final validType = isModel
+          ? extension == 'onnx'
+          : extension == 'yaml' || extension == 'yml';
+      if (!validType) {
+        final expected = isModel ? '.onnx' : '.yaml or .yml';
+        _showError(
+          'Import failed: "${picked.name}" is not a supported ${isModel ? 'ONNX model' : 'YAML config'}. '
+          'Please select a file ending in $expected.',
+        );
+        return;
+      }
+
       final dir = await getApplicationSupportDirectory();
       final modelDir = Directory('${dir.path}/sofa');
       await modelDir.create(recursive: true);
@@ -146,8 +161,8 @@ class _AlignmentPageState extends State<AlignmentPage> {
           _configPath = destination.path;
         }
         _status = isModel
-            ? 'ONNX model installed. Add its matching config.yaml too.'
-            : 'SOFA config installed.';
+            ? 'ONNX model imported successfully. Add its matching config.yaml too.'
+            : 'YAML config imported successfully.';
         _error = null;
       });
     } catch (e) {
