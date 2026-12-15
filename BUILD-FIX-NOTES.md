@@ -1,1 +1,11 @@
-# Vocalign 0.2.2 build notes\n\n- Android imports `kotlin.math.ln` for the SOFA edge-probability decoder.\n- Android alignment errors now report the failing stage, exception type, cause chain, and a short diagnostic trace; full stack traces are also written to Android logcat under `Vocalign`.\n- Android uses the same vocabulary-size calculation as the Python/Linux inference engine.\n- Android CI creates ABI-split APKs to avoid including unused ONNX Runtime native libraries in every download.\n- The Linux desktop job is pinned to Ubuntu 24.04 because the Ubuntu 26.04 runner image had a Microsoft apt repository 403 before build setup.\n\nNote: runtime alignment must still be tested with the same SOFA model, config, WAV, and LAB files used on-device. The diagnostic update is intended to make any remaining runtime issue actionable.\n
+# Vocalign 0.2.4 build notes
+
+- Fix Android SnakeYAML startup under R8 by keeping the two SnakeYAML classes that derive logger names from `Class.getPackage().getName()` in their original packages: `TypeDescription` and `PropertySubstitute`.
+- Keep rules remain narrowly scoped; app-wide shrinking and obfuscation are not disabled.
+- Preserve the ONNX Runtime keep rule.
+- Retain Android all-file model/config picking, content-extension validation, ABI-split APK output, and the Ubuntu 24.04 Linux runner.
+- Android diagnostics continue to report the failing stage, exception cause chain, and stack trace.
+
+The failure reported on-device was a SnakeYAML class-initializer crash: Android returned a null `Package` for a class repackaged into the default package, and SnakeYAML called `getName()` on it. This patch preserves the original package for the affected classes.
+
+Note: the patch has been source-checked and Python engine tests can be run in CI. A new Android APK still needs to be built and tested on the device.

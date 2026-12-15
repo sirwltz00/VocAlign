@@ -38,6 +38,15 @@ def patch_gradle(project: pathlib.Path) -> None:
         raise RuntimeError("Flutter did not generate android/app/build.gradle[.kts].")
 
     text = gradle_file.read_text(encoding="utf-8")
+    if "proguard-rules.pro" not in text:
+        if gradle_file.suffix == ".kts":
+            release_rules = """release {\n            proguardFiles(\n                getDefaultProguardFile(\"proguard-android-optimize.txt\"),\n                \"proguard-rules.pro\"\n            )\n"""
+        else:
+            release_rules = """release {\n            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'\n"""
+        text, inserted = re.subn(r"(\brelease\s*\{\s*)", lambda match: release_rules, text, count=1)
+        if inserted != 1:
+            raise RuntimeError("Could not attach proguard-rules.pro to the Android release build type.")
+
     if gradle_file.suffix == ".kts":
         text = re.sub(r"minSdk\s*=\s*flutter\.minSdkVersion", "minSdk = 24", text)
         deps = '''\n\ndependencies {\n    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")\n    implementation("org.yaml:snakeyaml:2.5")\n}\n'''
@@ -50,9 +59,19 @@ def patch_gradle(project: pathlib.Path) -> None:
 
     proguard = app_dir / "proguard-rules.pro"
     old = proguard.read_text(encoding="utf-8") if proguard.exists() else ""
-    keep_rule = "-keep class ai.onnxruntime.** { *; }\n"
-    if keep_rule.strip() not in old:
-        proguard.write_text(old + "\n" + keep_rule, encoding="utf-8")
+    # SnakeYAML 2.5 derives logger names from Class.getPackage().getName()
+    # in these two classes. R8 can repackage a class into the default package,
+    # where getPackage() is null on Android, causing a crash during YAML init.
+    # Keep only the affected classes in their original packages; do not disable
+    # shrinking/obfuscation for the whole app or the entire SnakeYAML library.
+    keep_rules = [
+        "-keep class ai.onnxruntime.** { *; }",
+        "-keep class org.yaml.snakeyaml.TypeDescription { *; }",
+        "-keep class org.yaml.snakeyaml.introspector.PropertySubstitute { *; }",
+    ]
+    missing_rules = [rule for rule in keep_rules if rule not in old]
+    if missing_rules:
+        proguard.write_text(old.rstrip() + "\n\n" + "\n".join(missing_rules) + "\n", encoding="utf-8")
 
     manifest = app_dir / "src" / "main" / "AndroidManifest.xml"
     if manifest.exists():
