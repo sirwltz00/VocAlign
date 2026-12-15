@@ -49,3 +49,12 @@ The converter targets Japanese lyrics. Kanji readings and lyric-specific pronunc
 - Remove the repeated `じゃ`, `じゅ`, and `じょ` keys from the Japanese kana-to-mora map in `lib/lyrics_to_lab.dart`. The duplicates caused Dart analyzer `equal_keys_in_const_map` errors in both Android and Linux jobs, stopping CI before tests or packaging.
 - Preserve the canonical `じゃ` / `じゅ` / `じょ` entries in the preceding map row.
 - Bump the package build number to `0.2.9+12`.
+
+
+# VocAlign 0.2.9+13 — ARPABET vowel stress aliases
+
+- Fix Japanese G2P conversion for SOFA vocabularies that label vowels with ARPABET stress suffixes. The previous candidate lists omitted `AA1` (and several other stress-level variants), so words containing `a` or another vowel failed despite the model containing the needed phone.
+- Add stress-aware candidates for levels 0, 1, and 2 across the Japanese `a/i/u/e/o` vowel mappings.
+- Add a Flutter regression test covering all five Japanese vowels and stress-marked model tokens.
+
+The failing GitHub Actions run `49484919466` had already passed Dart analysis and the Linux build; its Android Flutter test step failed because the `AA1` candidate was missing. This change addresses that exact test failure.

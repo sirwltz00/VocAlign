@@ -42,6 +42,25 @@ void main() {
       );
     });
 
+    test('recognizes stress-marked ARPABET vowels at all stress levels', () {
+      const stressVocab = <String, int>{
+        'SP': 0,
+        'K': 1,
+        'AA0': 2,
+        'AA1': 3,
+        'AA2': 4,
+        'IY2': 5,
+        'UW2': 6,
+        'EH2': 7,
+        'OW2': 8,
+      };
+      expect(JapaneseG2p.kanaToModelTokens('か', stressVocab), ['K', 'AA0']);
+      expect(JapaneseG2p.kanaToModelTokens('き', stressVocab), ['K', 'IY2']);
+      expect(JapaneseG2p.kanaToModelTokens('く', stressVocab), ['K', 'UW2']);
+      expect(JapaneseG2p.kanaToModelTokens('け', stressVocab), ['K', 'EH2']);
+      expect(JapaneseG2p.kanaToModelTokens('こ', stressVocab), ['K', 'OW2']);
+    });
+
     test('repeats the preceding vowel for おう / えい long-vowel spelling', () {
       expect(
         JapaneseG2p.kanaToModelTokens('こう', arpabetVocab),

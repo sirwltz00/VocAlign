@@ -586,12 +586,30 @@ class JapaneseG2p {
     'てぃ':'ti','でぃ':'di','とぅ':'tu','どぅ':'du','うぃ':'wi','うぇ':'we','くぁ':'kwa','ぐぁ':'gwa',
   };
 
+  // SOFA configs may use plain phoneme labels or stress-marked ARPABET.
+  // Include all three ARPABET stress levels (0/1/2); omitting e.g. AA1
+  // makes a Japanese `a` vowel fail even when the installed model supports it.
   static const Map<String, List<String>> _vowels = {
-    'a':['a','aa','ah','AA','AA0','AH0','AH1','AH2'],
-    'i':['i','iy','ih','IY','IY0','IY1','IH0','IH1'],
-    'u':['u','uw','uh','UW','UW0','UW1','UH0','UH1'],
-    'e':['e','eh','ey','EH','EH0','EH1','EY0','EY1'],
-    'o':['o','ow','ao','OW','OW0','OW1','AO0','AO1'],
+    'a': [
+      'a', 'aa', 'ah', 'AA',
+      'AA0', 'AA1', 'AA2', 'AH0', 'AH1', 'AH2',
+    ],
+    'i': [
+      'i', 'iy', 'ih', 'IY',
+      'IY0', 'IY1', 'IY2', 'IH0', 'IH1', 'IH2',
+    ],
+    'u': [
+      'u', 'uw', 'uh', 'UW',
+      'UW0', 'UW1', 'UW2', 'UH0', 'UH1', 'UH2',
+    ],
+    'e': [
+      'e', 'eh', 'ey', 'EH',
+      'EH0', 'EH1', 'EH2', 'EY0', 'EY1', 'EY2',
+    ],
+    'o': [
+      'o', 'ow', 'ao', 'OW',
+      'OW0', 'OW1', 'OW2', 'AO0', 'AO1', 'AO2',
+    ],
   };
 
   static const Map<String, List<String>> _consonants = {
