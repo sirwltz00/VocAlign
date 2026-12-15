@@ -232,8 +232,220 @@ def make_timed_lab(phones: list[str], intervals: np.ndarray) -> str:
     return "\n".join(lines) + "\n"
 
 
+def refinement_windows(token_count: int) -> list[tuple[int, int]]:
+    """Return overlapping token windows, capped at eight ONNX crops per pass."""
+    if token_count < 1:
+        return []
+    # Very short sequences still benefit from phone-by-phone crops; the
+    # neighboring context phones are added by refine_phone_intervals().
+    if token_count <= 4:
+        return [(index, index + 1) for index in range(token_count)]
+    target_count = min(8, max(1, int(math.ceil(token_count / 12.0))))
+    if token_count >= 5:
+        target_count = max(2, target_count)
+    target_count = min(target_count, token_count)
+    if target_count == 1:
+        return [(0, token_count)]
+
+    overlap = min(4, max(1, int(math.ceil(token_count / 32.0))))
+    window_size = min(
+        token_count,
+        int(math.ceil((token_count + overlap * (target_count - 1)) / target_count)),
+    )
+    last_start = max(0, token_count - window_size)
+    starts = [int(math.floor(i * last_start / (target_count - 1) + 0.5)) for i in range(target_count)]
+    windows: list[tuple[int, int]] = []
+    for start in starts:
+        item = (start, min(token_count, start + window_size))
+        if not windows or item != windows[-1]:
+            windows.append(item)
+    return windows
+
+
+def constrain_phone_intervals(intervals: np.ndarray, duration: float) -> np.ndarray:
+    """Clamp intervals to the clip and remove overlaps without reordering phones."""
+    result = np.asarray(intervals, dtype=np.float32).copy().reshape(-1, 2)
+    if result.size == 0:
+        return result
+    result[:, 0] = np.clip(result[:, 0], 0.0, duration)
+    result[:, 1] = np.clip(result[:, 1], 0.0, duration)
+    for idx in range(len(result)):
+        if result[idx, 1] < result[idx, 0]:
+            midpoint = (result[idx, 0] + result[idx, 1]) / 2.0
+            result[idx] = midpoint
+    for idx in range(len(result) - 1):
+        if result[idx, 1] > result[idx + 1, 0]:
+            if result[idx, 0] > result[idx + 1, 1]:
+                # A wildly inconsistent local crop reversed these two phones.
+                # Collapse this pair to one safe boundary rather than outputting
+                # negative-duration or out-of-order intervals.
+                midpoint = (result[idx, 0] + result[idx + 1, 1]) / 2.0
+                result[idx] = midpoint
+                result[idx + 1] = midpoint
+            else:
+                boundary = (result[idx, 1] + result[idx + 1, 0]) / 2.0
+                boundary = float(np.clip(boundary, result[idx, 0], result[idx + 1, 1]))
+                result[idx, 1] = boundary
+                result[idx + 1, 0] = boundary
+    return result
+
+
+def merge_refinement_candidates(
+    current: np.ndarray,
+    proposals: list[list[tuple[float, float]]],
+    duration: float,
+    blend: float = 0.6,
+) -> np.ndarray:
+    """Blend successful local proposals into the previous pass, keeping uncovered phones."""
+    result = np.asarray(current, dtype=np.float32).copy()
+    alpha = float(np.clip(blend, 0.0, 1.0))
+    for idx, candidates in enumerate(proposals):
+        if not candidates:
+            continue
+        candidate = np.mean(np.asarray(candidates, dtype=np.float32), axis=0)
+        result[idx] = result[idx] * (1.0 - alpha) + candidate * alpha
+    return constrain_phone_intervals(result, duration)
+
+
+def infer_phone_intervals(
+    waveform: np.ndarray,
+    tokens: list[str],
+    vocab: dict[str, int],
+    sample_rate: int,
+    hop_length: int,
+    scale_factor: int,
+    session: Any,
+) -> np.ndarray:
+    """Run one SOFA inference and return one interval for each requested phone."""
+    if not tokens:
+        raise ValueError("Cannot align an empty phoneme window.")
+    phonemes = ["SP"]
+    for token in tokens:
+        if token not in vocab:
+            raise ValueError(f"Phoneme '{token}' is not in the SOFA vocabulary.")
+        phonemes.extend((token, "SP"))
+    if "SP" not in vocab or int(vocab["SP"]) != 0:
+        raise ValueError("This SOFA model must assign vocabulary ID 0 to SP.")
+    phoneme_ids = [int(vocab[phone]) for phone in phonemes]
+
+    waveform = np.ascontiguousarray(waveform, dtype=np.float32)
+    if waveform.size == 0:
+        raise ValueError("The selected audio window is empty.")
+    duration = waveform.size / float(sample_rate)
+    num_frames = int((duration * scale_factor * sample_rate + 0.5) / hop_length)
+    if num_frames <= 1:
+        raise ValueError("The audio window is too short for SOFA alignment.")
+
+    inputs = {
+        "waveform": waveform[None, :],
+        "num_frames": np.asarray(num_frames, dtype=np.int64),
+        "ph_seq_id": np.asarray([phoneme_ids], dtype=np.int64),
+    }
+    results = session.run(["edge_diff", "edge_prob", "ph_prob_log"], inputs)
+    edge_diff = _flatten_numeric(results[0]).astype(np.float32)
+    edge_prob = _flatten_numeric(results[1]).astype(np.float32)
+    raw_ph_prob = np.asarray(results[2], dtype=np.float32)
+    vocab_size = max(vocab.values()) + 1
+    if raw_ph_prob.size % vocab_size != 0:
+        raise ValueError("SOFA output dimensions do not match the vocabulary in config.yaml.")
+    ph_prob_log = raw_ph_prob.reshape(-1, vocab_size)
+    time_frames = ph_prob_log.shape[0]
+    if edge_diff.size != time_frames or edge_prob.size != time_frames:
+        raise ValueError("SOFA output frame counts are inconsistent.")
+
+    phone_indexes, boundary_frames = decode(np.asarray(phoneme_ids, dtype=np.int64), ph_prob_log, edge_prob)
+    frame_length = hop_length / float(sample_rate * scale_factor)
+    fractional = np.clip(edge_diff[boundary_frames] / 2.0, -0.5, 0.5)
+    predicted_boundaries = frame_length * np.concatenate((
+        boundary_frames.astype(np.float32) + fractional,
+        np.asarray([time_frames], dtype=np.float32),
+    ))
+    if predicted_boundaries.size != phone_indexes.size + 1:
+        raise ValueError("SOFA returned an inconsistent number of phoneme boundaries.")
+
+    intervals = np.full((len(tokens), 2), np.nan, dtype=np.float32)
+    for position, state_index in enumerate(phone_indexes):
+        # Sequence layout is SP, phone[0], SP, phone[1], SP, ... .
+        if int(state_index) % 2 == 1:
+            token_index = (int(state_index) - 1) // 2
+            if 0 <= token_index < len(tokens):
+                intervals[token_index] = predicted_boundaries[position:position + 2]
+    missing = np.flatnonzero(~np.isfinite(intervals).all(axis=1))
+    if missing.size:
+        preview = ", ".join(str(int(i) + 1) for i in missing[:8])
+        raise ValueError(f"SOFA did not return boundaries for phoneme positions: {preview}.")
+    return constrain_phone_intervals(intervals, duration)
+
+
+def refine_phone_intervals(
+    waveform: np.ndarray,
+    tokens: list[str],
+    initial: np.ndarray,
+    sample_rate: int,
+    hop_length: int,
+    scale_factor: int,
+    session: Any,
+    steps: int,
+    vocab: dict[str, int],
+) -> np.ndarray:
+    """Re-run SOFA on overlapping audio crops guided by the previous pass.
+
+    Step 1 is the full-clip inference. Every later step creates local crops from
+    the latest phone boundaries, aligns the matching phoneme subsequences, and
+    blends successful proposals back into the full sequence.
+    """
+    if steps <= 1 or len(tokens) == 0:
+        return initial
+
+    duration = waveform.size / float(sample_rate)
+    current = np.asarray(initial, dtype=np.float32).copy()
+    windows = refinement_windows(len(tokens))
+    for step in range(2, steps + 1):
+        # Start with generous context, then tighten it slightly on later passes.
+        padding = max(0.18, 0.48 - 0.04 * (step - 2))
+        proposals: list[list[tuple[float, float]]] = [[] for _ in tokens]
+        succeeded = 0
+        for token_start, token_end in windows:
+            # Include one neighboring phone on either side as acoustic context,
+            # but only update the core window represented by this crop.
+            context_start = max(0, token_start - 1)
+            context_end = min(len(tokens), token_end + 1)
+            region_start = max(0.0, float(current[context_start, 0]) - padding)
+            region_end = min(duration, float(current[context_end - 1, 1]) + padding)
+            sample_start = max(0, int(math.floor(region_start * sample_rate)))
+            sample_end = min(waveform.size, int(math.ceil(region_end * sample_rate)))
+            if sample_end - sample_start < max(2, int(sample_rate * 0.08)):
+                continue
+            crop = waveform[sample_start:sample_end]
+            try:
+                local = infer_phone_intervals(
+                    crop, tokens[context_start:context_end], vocab, sample_rate, hop_length,
+                    scale_factor, session,
+                )
+            except Exception:
+                # A failed local crop must not destroy the valid full-clip result.
+                continue
+            offset = sample_start / float(sample_rate)
+            for global_index in range(token_start, token_end):
+                local_index = global_index - context_start
+                interval = local[local_index]
+                proposals[global_index].append((
+                    float(interval[0] + offset), float(interval[1] + offset)
+                ))
+            succeeded += 1
+
+        if succeeded:
+            current = merge_refinement_candidates(current, proposals, duration)
+            print(f"Refinement step {step}/{steps}: {succeeded}/{len(windows)} local windows re-aligned.", flush=True)
+        else:
+            print(f"Refinement step {step}/{steps}: no usable local windows; keeping the previous timing.", flush=True)
+    return current
+
+
 def align(wav_path: pathlib.Path, lab_path: pathlib.Path, model_path: pathlib.Path,
-          config_path: pathlib.Path, output_path: pathlib.Path) -> str:
+          config_path: pathlib.Path, output_path: pathlib.Path, steps: int = 3) -> str:
+    if not 1 <= int(steps) <= 10:
+        raise ValueError("Refinement steps must be between 1 and 10.")
     if not model_path.is_file():
         raise ValueError(f"ONNX model not found: {model_path}")
     if not config_path.is_file():
@@ -258,70 +470,37 @@ def align(wav_path: pathlib.Path, lab_path: pathlib.Path, model_path: pathlib.Pa
     if int(vocab["SP"]) != 0:
         raise ValueError("This SOFA model expects SP to have vocabulary ID 0.")
     vocab = {str(k): int(v) for k, v in vocab.items() if k != "<vocab_size>"}
-    phonemes, phoneme_ids = make_phoneme_sequence(lab_path, vocab)
+    phonemes, _ = make_phoneme_sequence(lab_path, vocab)
+    tokens = phonemes[1::2]
 
     waveform, source_rate = read_wav_mono(wav_path)
     if waveform.size == 0:
         raise ValueError("The selected WAV file is empty.")
     waveform = resample_linear(waveform, source_rate, sample_rate)
-    duration = waveform.size / float(sample_rate)
-    num_frames = int((duration * scale_factor * sample_rate + 0.5) / hop_length)
-    if num_frames <= 1:
-        raise ValueError("The audio clip is too short for SOFA to align.")
 
     options = ort.SessionOptions()
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
     session = ort.InferenceSession(str(model_path), sess_options=options, providers=["CPUExecutionProvider"])
-    inputs = {
-        "waveform": waveform[None, :].astype(np.float32),
-        "num_frames": np.asarray(num_frames, dtype=np.int64),
-        "ph_seq_id": np.asarray([phoneme_ids], dtype=np.int64),
-    }
     actual_inputs = {item.name for item in session.get_inputs()}
-    if not set(inputs).issubset(actual_inputs):
+    if not {"waveform", "num_frames", "ph_seq_id"}.issubset(actual_inputs):
         raise ValueError("The selected ONNX file is not a compatible SOFA ONNX aligner.")
-    results = session.run(None, inputs)
-    names = [item.name for item in session.get_outputs()]
-    outputs = dict(zip(names, results))
-    for required in ("edge_diff", "edge_prob", "ph_prob_log"):
-        if required not in outputs:
-            raise ValueError(f"The ONNX model is missing SOFA output '{required}'.")
-
-    edge_diff = _flatten_numeric(outputs["edge_diff"]).astype(np.float32)
-    edge_prob = _flatten_numeric(outputs["edge_prob"]).astype(np.float32)
-    raw_ph_prob = np.asarray(outputs["ph_prob_log"], dtype=np.float32)
-    vocab_size = max(vocab.values()) + 1
-    if raw_ph_prob.size % vocab_size != 0:
-        raise ValueError("SOFA output dimensions do not match the vocabulary in config.yaml.")
-    ph_prob_log = raw_ph_prob.reshape(-1, vocab_size)
-    t_count = ph_prob_log.shape[0]
-    if edge_diff.size != t_count:
-        raise ValueError("SOFA output frame counts are inconsistent.")
-
-    phone_indexes, boundary_frames = decode(np.asarray(phoneme_ids), ph_prob_log, edge_prob)
-    frame_length = hop_length / float(sample_rate * scale_factor)
-    fractional = np.clip(edge_diff[boundary_frames] / 2.0, -0.5, 0.5)
-    predicted_boundaries = frame_length * np.concatenate((boundary_frames.astype(np.float32) + fractional,
-                                                           np.asarray([t_count], dtype=np.float32)))
-    phone_intervals = np.stack((predicted_boundaries[:-1], predicted_boundaries[1:]), axis=1)
-
-    aligned_phones: list[str] = []
-    aligned_intervals: list[list[float]] = []
-    for pos, phone_index in enumerate(phone_indexes):
-        phone = phonemes[int(phone_index)]
-        if phone == "SP":
-            continue
-        start, end = phone_intervals[pos]
-        aligned_phones.append(phone)
-        aligned_intervals.append([max(0.0, float(start)), max(0.0, float(end))])
-
-    aligned_phones, intervals = fill_small_gaps(aligned_phones,
-        np.asarray(aligned_intervals, dtype=np.float32).reshape(-1, 2), duration)
-    aligned_phones, intervals = add_silence(aligned_phones, intervals, duration)
-    output_text = make_timed_lab(aligned_phones, intervals)
+    print(f"Initial SOFA inference (step 1/{steps})…", flush=True)
+    intervals = infer_phone_intervals(
+        waveform, tokens, vocab, sample_rate, hop_length, scale_factor, session
+    )
+    if steps > 1:
+        intervals = refine_phone_intervals(
+            waveform, tokens, intervals, sample_rate, hop_length,
+            scale_factor, session, steps, vocab,
+        )
+    duration = waveform.size / float(sample_rate)
+    aligned_phones, filled_intervals = fill_small_gaps(tokens, intervals, duration)
+    aligned_phones, final_intervals = add_silence(aligned_phones, filled_intervals, duration)
+    output_text = make_timed_lab(aligned_phones, final_intervals)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(output_text, encoding="utf-8")
+    print(f"Completed SOFA alignment with {steps} total inference step(s).", flush=True)
     return output_text
 
 
@@ -334,9 +513,10 @@ def main() -> int:
     command.add_argument("--model", required=True, type=pathlib.Path)
     command.add_argument("--config", required=True, type=pathlib.Path)
     command.add_argument("--output", required=True, type=pathlib.Path)
+    command.add_argument("--steps", type=int, default=3, help="Total SOFA inference/refinement steps (1-10).")
     args = parser.parse_args()
     try:
-        align(args.wav, args.lab, args.model, args.config, args.output)
+        align(args.wav, args.lab, args.model, args.config, args.output, steps=args.steps)
         print(f"Timed phoneme LAB saved to: {args.output}")
         return 0
     except Exception as exc:  # surfaced to the Flutter UI

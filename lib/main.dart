@@ -61,6 +61,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
   String? _modelPath;
   String? _configPath;
   bool _busy = false;
+  int _refinementSteps = 3;
   String _status = 'Install a SOFA model, then choose a ZIP of WAV/LAB pairs.';
   String? _error;
   String? _resultSummary;
@@ -298,6 +299,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
   Future<String> _runSingleAlignment(
     _AudioLabPair pair,
     String outputPath,
+    int refinementSteps,
   ) async {
     if (Platform.isAndroid) {
       return await _channel.invokeMethod<String>('align', {
@@ -306,6 +308,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
             'modelPath': _modelPath,
             'configPath': _configPath,
             'outputPath': outputPath,
+            'steps': refinementSteps,
           }) ??
           '';
     }
@@ -326,6 +329,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
           '--model', _modelPath!,
           '--config', _configPath!,
           '--output', outputPath,
+          '--steps', refinementSteps.toString(),
         ],
         runInShell: false,
       );
@@ -342,6 +346,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
 
   Future<void> _alignZip() async {
     if (!_canAlign) return;
+    final selectedSteps = _refinementSteps;
     setState(() {
       _busy = true;
       _error = null;
@@ -366,13 +371,13 @@ class _AlignmentPageState extends State<AlignmentPage> {
         final pair = pairs[index];
         if (!mounted) return;
         setState(() {
-          _status = 'Aligning ${index + 1}/${pairs.length}: ${pair.key}';
+          _status = 'Aligning ${index + 1}/${pairs.length}: ${pair.key} · $selectedSteps refinement steps';
         });
         try {
           final tempOutput = File(
             '${workDirectory.path}/aligned-${index + 1}.lab',
           );
-          final contents = await _runSingleAlignment(pair, tempOutput.path);
+          final contents = await _runSingleAlignment(pair, tempOutput.path, selectedSteps);
           if (contents.trim().isEmpty) {
             throw Exception('The alignment engine returned an empty LAB.');
           }
@@ -392,6 +397,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
       final report = StringBuffer()
         ..writeln('VocAlign alignment report')
         ..writeln('Successful: $succeeded/${pairs.length}')
+        ..writeln('Refinement steps: $selectedSteps (step 1 is the full-clip pass; later steps re-align overlapping local windows)')
         ..writeln('Failed: ${failures.length}');
       if (failures.isNotEmpty) {
         report
@@ -485,7 +491,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
             onPressed: () => showAboutDialog(
               context: context,
               applicationName: 'VocAlign',
-              applicationVersion: '0.2.6',
+              applicationVersion: '0.2.7',
               applicationLegalese: 'A community Flutter frontend for SOFA singing forced alignment.',
               children: const [
                 SizedBox(height: 12),
@@ -564,6 +570,67 @@ class _AlignmentPageState extends State<AlignmentPage> {
                       style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12, height: 1.4),
                     ),
                   ],
+                ),
+              ),
+              const SizedBox(height: 16),
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.tune_rounded, color: scheme.primary),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Text(
+                              'REFINEMENT STEPS',
+                              style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: 1.0),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: scheme.primaryContainer,
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              '$_refinementSteps / 10',
+                              style: TextStyle(color: scheme.onPrimaryContainer, fontWeight: FontWeight.w800),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Each extra step runs SOFA again on overlapping audio windows guided by the previous timing result.',
+                        style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12, height: 1.4),
+                      ),
+                      Slider(
+                        value: _refinementSteps.toDouble(),
+                        min: 1,
+                        max: 10,
+                        divisions: 9,
+                        label: '$_refinementSteps steps',
+                        onChanged: _busy
+                            ? null
+                            : (value) => setState(() => _refinementSteps = value.round()),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('Faster', style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11)),
+                          Text('More refinement · longer processing', style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11)),
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        '1 = initial full-clip pass only. 2–10 = total passes (one initial pass plus 1–9 local refinements). Higher values take longer and do not guarantee better timings.',
+                        style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 11, height: 1.35),
+                      ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: 16),

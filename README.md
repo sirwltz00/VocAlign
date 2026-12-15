@@ -79,3 +79,10 @@ Install only the APK matching the device architecture. Do not install all three.
 ## Branding
 
 The app is branded **VocAlign**. The vector mark and wordmark are available as SVG files in `assets/brand/` and at the repository root. Android launcher resources and the Flutter app-bar image are generated from the same vector artwork. See `docs/BRANDING.md`.
+
+
+## Refinement steps
+
+VocAlign starts with one full-clip SOFA ONNX inference. The **Refinement steps** slider controls the total number of inference stages (1–10, default 3). Each additional stage re-runs the same ONNX model on a set of overlapping audio windows. The windows are cut using the previous stage's phone boundaries, and each crop is aligned with the matching phoneme subsequence. Successful local timings are blended with the previous timings while preserving phoneme order and keeping intervals inside the audio.
+
+A value of 1 performs only the original full-clip inference. Values 2–10 add local refinement sweeps and increase processing time. More steps are not guaranteed to improve every recording; unusable local windows are skipped and the previous valid timings are kept. This does not retrain or modify the ONNX model.

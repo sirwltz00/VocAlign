@@ -17,6 +17,8 @@ import java.lang.reflect.Array as ReflectArray
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.ln
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -37,15 +39,20 @@ class MainActivity : FlutterActivity() {
                 val modelPath = call.argument<String>("modelPath")
                 val configPath = call.argument<String>("configPath")
                 val outputPath = call.argument<String>("outputPath")
+                val refinementSteps = call.argument<Int>("steps") ?: 3
                 if (listOf(wavPath, labPath, modelPath, configPath, outputPath).any { it.isNullOrBlank() }) {
                     result.error("BAD_ARGUMENTS", "One or more input paths are missing.", null)
+                    return@setMethodCallHandler
+                }
+                if (refinementSteps !in 1..10) {
+                    result.error("BAD_ARGUMENTS", "Refinement steps must be between 1 and 10.", null)
                     return@setMethodCallHandler
                 }
                 Thread {
                     try {
                         val output = SofaAligner.align(
                             File(wavPath!!), File(labPath!!), File(modelPath!!),
-                            File(configPath!!), File(outputPath!!)
+                            File(configPath!!), File(outputPath!!), refinementSteps
                         )
                         Handler(Looper.getMainLooper()).post { result.success(output) }
                     } catch (error: Throwable) {
@@ -69,9 +76,17 @@ private object SofaAligner {
     private const val HTK_TICKS_PER_SECOND = 10_000_000.0
     private const val MIN_SP_LENGTH = 0.1f
 
-    fun align(wavFile: File, labFile: File, modelFile: File, configFile: File, outputFile: File): String {
+    fun align(
+        wavFile: File,
+        labFile: File,
+        modelFile: File,
+        configFile: File,
+        outputFile: File,
+        refinementSteps: Int = 3
+    ): String {
         var stage = "checking input files"
         try {
+            require(refinementSteps in 1..10) { "Refinement steps must be between 1 and 10." }
             require(wavFile.isFile) { "WAV file not found." }
             require(labFile.isFile) { "LAB file not found." }
             require(modelFile.isFile) { "SOFA ONNX model not found. Install the model first." }
@@ -98,10 +113,7 @@ private object SofaAligner {
                     vocab[key.toString()] = value.toInt()
                 }
             }
-            require(vocab.containsKey("SP")) { "This model vocabulary does not contain SOFA's SP token." }
             require(vocab["SP"] == 0) { "This SOFA model expects SP to have vocabulary ID 0." }
-            // Keep Android identical to the Python engine: derive the dimension from
-            // the actual token IDs instead of trusting optional metadata in the YAML.
             val vocabSize = (vocab.values.maxOrNull() ?: -1) + 1
             require(vocabSize > 0) { "SOFA vocabulary size is invalid." }
 
@@ -113,21 +125,13 @@ private object SofaAligner {
             require(missing.isEmpty()) {
                 "Phonemes not found in this model's vocabulary: ${missing.take(12).joinToString(", ")}${if (missing.size > 12) "…" else ""}"
             }
-            val phonemes = ArrayList<String>(tokens.size * 2 + 1)
-            phonemes.add("SP")
-            tokens.forEach { phonemes.add(it); phonemes.add("SP") }
-            val phonemeIds = LongArray(phonemes.size) { index ->
-                (vocab[phonemes[index]] ?: error("The model vocabulary is missing SP." )).toLong()
-            }
 
             stage = "reading WAV audio"
             val audio = readWavMono(wavFile)
             stage = "resampling WAV audio to the model sample rate"
             val waveform = resampleLinear(audio.samples, audio.sampleRate, sampleRate)
             require(waveform.isNotEmpty()) { "The selected WAV file is empty." }
-            val duration = waveform.size.toDouble() / sampleRate.toDouble()
-            val numFrames = ((duration * scaleFactor * sampleRate + 0.5) / hopLength).toInt()
-            require(numFrames > 1) { "The audio clip is too short for SOFA." }
+            val duration = waveform.size.toFloat() / sampleRate.toFloat()
 
             stage = "initializing ONNX Runtime and loading the model"
             val env = OrtEnvironment.getEnvironment()
@@ -144,81 +148,33 @@ private object SofaAligner {
                 require(session.outputNames.containsAll(requiredOutputs)) {
                     "This ONNX file is missing SOFA outputs: ${requiredOutputs - session.outputNames}. Available: ${session.outputNames.joinToString()}"
                 }
-                stage = "preparing ONNX input tensors"
-                val audioBuffer = ByteBuffer.allocateDirect(waveform.size * 4)
-                    .order(ByteOrder.nativeOrder()).asFloatBuffer()
-                audioBuffer.put(waveform).rewind()
-                val frameBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).asLongBuffer()
-                frameBuffer.put(numFrames.toLong()).rewind()
-                val phoneBuffer = ByteBuffer.allocateDirect(phonemeIds.size * 8)
-                    .order(ByteOrder.nativeOrder()).asLongBuffer()
-                phoneBuffer.put(phonemeIds).rewind()
 
-                val audioTensor = OnnxTensor.createTensor(env, audioBuffer, longArrayOf(1, waveform.size.toLong()))
-                val frameTensor = OnnxTensor.createTensor(env, frameBuffer, longArrayOf())
-                val phoneTensor = OnnxTensor.createTensor(env, phoneBuffer, longArrayOf(1, phonemeIds.size.toLong()))
-                try {
-                    val inputs = mapOf(
-                        "waveform" to audioTensor,
-                        "num_frames" to frameTensor,
-                        "ph_seq_id" to phoneTensor
+                stage = "running initial SOFA inference (step 1/$refinementSteps)"
+                var intervals = inferPhoneIntervals(
+                    waveform, tokens, vocab, vocabSize, sampleRate, hopLength, scaleFactor, env, session
+                )
+                if (refinementSteps > 1) {
+                    stage = "refining phoneme boundaries"
+                    intervals = refinePhoneIntervals(
+                        waveform, tokens, intervals, vocab, vocabSize,
+                        sampleRate, hopLength, scaleFactor, env, session, refinementSteps
                     )
-                    stage = "running ONNX inference"
-                    val predictions = session.run(inputs)
-                    stage = "reading SOFA model predictions"
-                    try {
-                        val edgeDiff = flatten(predictions.get("edge_diff").get().value).map { it.toFloat() }.toFloatArray()
-                        val edgeProb = flatten(predictions.get("edge_prob").get().value).map { it.toFloat() }.toFloatArray()
-                        val rawPhProb = flatten(predictions.get("ph_prob_log").get().value).map { it.toFloat() }.toFloatArray()
-                        require(rawPhProb.size % vocabSize == 0) {
-                            "SOFA output size does not match the vocabulary in config.yaml. Make sure the ONNX model and config come from the same export."
-                        }
-                        val timeFrames = rawPhProb.size / vocabSize
-                        require(edgeDiff.size == timeFrames && edgeProb.size == timeFrames) {
-                            "SOFA returned inconsistent output frame counts."
-                        }
-                        stage = "decoding phoneme boundaries"
-                        val matrix = Array(timeFrames) { t ->
-                            FloatArray(vocabSize) { v -> rawPhProb[t * vocabSize + v] }
-                        }
-                        val (phoneIndexes, boundaryFrames) = decode(phonemeIds.map { it.toInt() }.toIntArray(), matrix, edgeProb)
-                        val frameLength = hopLength.toFloat() / (sampleRate.toFloat() * scaleFactor.toFloat())
-                        val boundaries = FloatArray(boundaryFrames.size + 1)
-                        for (i in boundaryFrames.indices) {
-                            val fractional = (edgeDiff[boundaryFrames[i]] / 2f).coerceIn(-0.5f, 0.5f)
-                            boundaries[i] = frameLength * (boundaryFrames[i].toFloat() + fractional)
-                        }
-                        boundaries[boundaries.lastIndex] = frameLength * timeFrames.toFloat()
-
-                        val alignedPhones = mutableListOf<String>()
-                        val alignedIntervals = mutableListOf<FloatArray>()
-                        for (i in phoneIndexes.indices) {
-                            val phone = phonemes[phoneIndexes[i]]
-                            if (phone == "SP") continue
-                            alignedPhones.add(phone)
-                            alignedIntervals.add(floatArrayOf(max(0f, boundaries[i]), max(0f, boundaries[i + 1])))
-                        }
-                        val final = addSilenceAndFill(alignedPhones, alignedIntervals, duration.toFloat())
-                        val text = buildString {
-                            final.first.forEachIndexed { index, phone ->
-                                val interval = final.second[index]
-                                val start = max(0L, (interval[0].toDouble() * HTK_TICKS_PER_SECOND).toLong())
-                                val end = max(start, (interval[1].toDouble() * HTK_TICKS_PER_SECOND).toLong())
-                                append(start).append(' ').append(end).append(' ').append(phone).append('\n')
-                            }
-                        }
-                        stage = "writing aligned LAB output"
-                        outputFile.parentFile?.mkdirs()
-                        outputFile.writeText(text, Charsets.UTF_8)
-                        return text
-                    } finally {
-                        predictions.close()
-                    }
-                } finally {
-                    audioTensor.close()
-                    frameTensor.close()
-                    phoneTensor.close()
                 }
+
+                stage = "writing aligned LAB output"
+                val final = addSilenceAndFill(tokens, intervals.toList(), duration)
+                val text = buildString {
+                    final.first.forEachIndexed { index, phone ->
+                        val interval = final.second[index]
+                        val start = max(0L, (interval[0].toDouble() * HTK_TICKS_PER_SECOND).toLong())
+                        val end = max(start, (interval[1].toDouble() * HTK_TICKS_PER_SECOND).toLong())
+                        append(start).append(' ').append(end).append(' ').append(phone).append('\n')
+                    }
+                }
+                outputFile.parentFile?.mkdirs()
+                outputFile.writeText(text, Charsets.UTF_8)
+                Log.i("VocAlign", "Alignment completed with $refinementSteps total inference step(s).")
+                return text
             } finally {
                 session.close()
                 sessionOptions.close()
@@ -229,6 +185,214 @@ private object SofaAligner {
                 error
             )
         }
+    }
+
+    private fun inferPhoneIntervals(
+        waveform: FloatArray,
+        tokens: List<String>,
+        vocab: Map<String, Int>,
+        vocabSize: Int,
+        sampleRate: Int,
+        hopLength: Int,
+        scaleFactor: Int,
+        env: OrtEnvironment,
+        session: OrtSession
+    ): Array<FloatArray> {
+        require(tokens.isNotEmpty()) { "Cannot align an empty phoneme window." }
+        val phonemes = ArrayList<String>(tokens.size * 2 + 1)
+        phonemes.add("SP")
+        tokens.forEach { phonemes.add(it); phonemes.add("SP") }
+        val phonemeIds = LongArray(phonemes.size) { index ->
+            (vocab[phonemes[index]] ?: error("The model vocabulary is missing ${phonemes[index]}. ")).toLong()
+        }
+        require(waveform.isNotEmpty()) { "The selected audio window is empty." }
+        val duration = waveform.size.toDouble() / sampleRate.toDouble()
+        val numFrames = ((duration * scaleFactor * sampleRate + 0.5) / hopLength).toInt()
+        require(numFrames > 1) { "The audio window is too short for SOFA alignment." }
+
+        val audioBuffer = ByteBuffer.allocateDirect(waveform.size * 4)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+        audioBuffer.put(waveform).rewind()
+        val frameBuffer = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).asLongBuffer()
+        frameBuffer.put(numFrames.toLong()).rewind()
+        val phoneBuffer = ByteBuffer.allocateDirect(phonemeIds.size * 8)
+            .order(ByteOrder.nativeOrder()).asLongBuffer()
+        phoneBuffer.put(phonemeIds).rewind()
+
+        val audioTensor = OnnxTensor.createTensor(env, audioBuffer, longArrayOf(1, waveform.size.toLong()))
+        val frameTensor = OnnxTensor.createTensor(env, frameBuffer, longArrayOf())
+        val phoneTensor = OnnxTensor.createTensor(env, phoneBuffer, longArrayOf(1, phonemeIds.size.toLong()))
+        try {
+            val inputs = mapOf(
+                "waveform" to audioTensor,
+                "num_frames" to frameTensor,
+                "ph_seq_id" to phoneTensor
+            )
+            val predictions = session.run(inputs)
+            try {
+                val edgeDiff = flatten(predictions.get("edge_diff").get().value).map { it.toFloat() }.toFloatArray()
+                val edgeProb = flatten(predictions.get("edge_prob").get().value).map { it.toFloat() }.toFloatArray()
+                val rawPhProb = flatten(predictions.get("ph_prob_log").get().value).map { it.toFloat() }.toFloatArray()
+                require(rawPhProb.size % vocabSize == 0) {
+                    "SOFA output size does not match the vocabulary in config.yaml. Make sure the ONNX model and config come from the same export."
+                }
+                val timeFrames = rawPhProb.size / vocabSize
+                require(timeFrames > 1 && edgeDiff.size == timeFrames && edgeProb.size == timeFrames) {
+                    "SOFA returned inconsistent output frame counts."
+                }
+                val matrix = Array(timeFrames) { t ->
+                    FloatArray(vocabSize) { v -> rawPhProb[t * vocabSize + v] }
+                }
+                val (phoneIndexes, boundaryFrames) = decode(phonemeIds.map { it.toInt() }.toIntArray(), matrix, edgeProb)
+                require(phoneIndexes.size == boundaryFrames.size) { "SOFA returned inconsistent phoneme boundaries." }
+                val frameLength = hopLength.toFloat() / (sampleRate.toFloat() * scaleFactor.toFloat())
+                val boundaries = FloatArray(boundaryFrames.size + 1)
+                for (i in boundaryFrames.indices) {
+                    val fractional = (edgeDiff[boundaryFrames[i]] / 2f).coerceIn(-0.5f, 0.5f)
+                    boundaries[i] = frameLength * (boundaryFrames[i].toFloat() + fractional)
+                }
+                boundaries[boundaries.lastIndex] = frameLength * timeFrames.toFloat()
+
+                val intervals = Array(tokens.size) { floatArrayOf(Float.NaN, Float.NaN) }
+                for (position in phoneIndexes.indices) {
+                    val stateIndex = phoneIndexes[position]
+                    if (stateIndex % 2 == 1) {
+                        val tokenIndex = (stateIndex - 1) / 2
+                        if (tokenIndex in tokens.indices) {
+                            intervals[tokenIndex] = floatArrayOf(boundaries[position], boundaries[position + 1])
+                        }
+                    }
+                }
+                require(intervals.all { it[0].isFinite() && it[1].isFinite() }) {
+                    "SOFA did not return boundaries for every phoneme in this window."
+                }
+                return constrainPhoneIntervals(intervals, duration.toFloat())
+            } finally {
+                predictions.close()
+            }
+        } finally {
+            audioTensor.close()
+            frameTensor.close()
+            phoneTensor.close()
+        }
+    }
+
+    private fun refinementWindows(tokenCount: Int): List<Pair<Int, Int>> {
+        if (tokenCount < 1) return emptyList()
+        // Very short sequences still get useful phone-level crops; neighboring
+        // context phones are added by refinePhoneIntervals().
+        if (tokenCount <= 4) return (0 until tokenCount).map { Pair(it, it + 1) }
+        var targetCount = min(8, max(1, ceil(tokenCount / 12.0).toInt()))
+        if (tokenCount >= 5) targetCount = max(2, targetCount)
+        targetCount = min(targetCount, tokenCount)
+        if (targetCount == 1) return listOf(Pair(0, tokenCount))
+        val overlap = min(4, max(1, ceil(tokenCount / 32.0).toInt()))
+        val windowSize = min(tokenCount, ceil((tokenCount + overlap * (targetCount - 1)).toDouble() / targetCount).toInt())
+        val lastStart = max(0, tokenCount - windowSize)
+        return (0 until targetCount).map { index ->
+            val start = (index.toDouble() * lastStart / (targetCount - 1)).roundToInt()
+            Pair(start, min(tokenCount, start + windowSize))
+        }.distinct()
+    }
+
+    private fun constrainPhoneIntervals(intervals: Array<FloatArray>, duration: Float): Array<FloatArray> {
+        val result = Array(intervals.size) { index ->
+            val start = intervals[index][0].coerceIn(0f, duration)
+            val end = intervals[index][1].coerceIn(0f, duration)
+            if (end < start) {
+                val midpoint = (start + end) / 2f
+                floatArrayOf(midpoint, midpoint)
+            } else {
+                floatArrayOf(start, end)
+            }
+        }
+        for (index in 0 until result.size - 1) {
+            if (result[index][1] > result[index + 1][0]) {
+                if (result[index][0] > result[index + 1][1]) {
+                    // A badly mismatched local crop reversed these phones; collapse
+                    // the pair to one safe boundary instead of emitting invalid times.
+                    val midpoint = (result[index][0] + result[index + 1][1]) / 2f
+                    result[index] = floatArrayOf(midpoint, midpoint)
+                    result[index + 1] = floatArrayOf(midpoint, midpoint)
+                } else {
+                    val boundary = ((result[index][1] + result[index + 1][0]) / 2f)
+                        .coerceIn(result[index][0], result[index + 1][1])
+                    result[index][1] = boundary
+                    result[index + 1][0] = boundary
+                }
+            }
+        }
+        return result
+    }
+
+    private fun refinePhoneIntervals(
+        waveform: FloatArray,
+        tokens: List<String>,
+        initial: Array<FloatArray>,
+        vocab: Map<String, Int>,
+        vocabSize: Int,
+        sampleRate: Int,
+        hopLength: Int,
+        scaleFactor: Int,
+        env: OrtEnvironment,
+        session: OrtSession,
+        steps: Int
+    ): Array<FloatArray> {
+        val duration = waveform.size.toFloat() / sampleRate.toFloat()
+        var current = Array(initial.size) { initial[it].copyOf() }
+        val windows = refinementWindows(tokens.size)
+        for (step in 2..steps) {
+            val padding = max(0.18f, 0.48f - 0.04f * (step - 2))
+            val proposals = Array(tokens.size) { mutableListOf<FloatArray>() }
+            var succeeded = 0
+            for ((tokenStart, tokenEnd) in windows) {
+                // Include one neighboring phone on either side for context; only
+                // merge timing proposals for the core window represented here.
+                val contextStart = max(0, tokenStart - 1)
+                val contextEnd = min(tokens.size, tokenEnd + 1)
+                val regionStart = max(0f, current[contextStart][0] - padding)
+                val regionEnd = min(duration, current[contextEnd - 1][1] + padding)
+                val sampleStart = max(0, floor(regionStart * sampleRate).toInt())
+                val sampleEnd = min(waveform.size, ceil(regionEnd * sampleRate).toInt())
+                if (sampleEnd - sampleStart < max(2, (sampleRate * 0.08f).toInt())) continue
+                val crop = waveform.copyOfRange(sampleStart, sampleEnd)
+                val local = try {
+                    inferPhoneIntervals(
+                        crop, tokens.subList(contextStart, contextEnd), vocab, vocabSize,
+                        sampleRate, hopLength, scaleFactor, env, session
+                    )
+                } catch (error: Exception) {
+                    Log.w("VocAlign", "Skipping refinement window ${tokenStart + 1}-$tokenEnd on step $step", error)
+                    continue
+                }
+                val offset = sampleStart.toFloat() / sampleRate.toFloat()
+                for (globalIndex in tokenStart until tokenEnd) {
+                    val localIndex = globalIndex - contextStart
+                    proposals[globalIndex].add(floatArrayOf(
+                        local[localIndex][0] + offset,
+                        local[localIndex][1] + offset
+                    ))
+                }
+                succeeded++
+            }
+            if (succeeded > 0) {
+                val blended = Array(tokens.size) { index ->
+                    if (proposals[index].isEmpty()) {
+                        current[index].copyOf()
+                    } else {
+                        val candidateStart = proposals[index].map { it[0] }.average().toFloat()
+                        val candidateEnd = proposals[index].map { it[1] }.average().toFloat()
+                        floatArrayOf(
+                            current[index][0] * 0.4f + candidateStart * 0.6f,
+                            current[index][1] * 0.4f + candidateEnd * 0.6f
+                        )
+                    }
+                }
+                current = constrainPhoneIntervals(blended, duration)
+            }
+            Log.i("VocAlign", "Refinement step $step/$steps: $succeeded/${windows.size} windows aligned")
+        }
+        return current
     }
 
     private data class AudioData(val samples: FloatArray, val sampleRate: Int)

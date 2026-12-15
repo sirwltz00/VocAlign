@@ -10,3 +10,12 @@ The R8 missing-class diagnosis is based on the 2026-12-15 Actions log. A new And
 
 - Fix the Dart analyzer failure in the branded app bar: `Image.asset` is not const, so the containing `Row` must not be const. Keep the sibling `SizedBox` and `Text` widgets const.
 - Bump the application version to `0.2.6+8` and update the About dialog version.
+
+
+# VocAlign 0.2.7 — refinement steps
+
+- Add a 1–10 Refinement Steps control (default 3). Step 1 is the full-clip ONNX inference; each subsequent step re-runs the same SOFA ONNX model on overlapping local audio crops derived from the latest phone boundaries.
+- Keep the phoneme subsequence paired with each crop, offset local predictions back into the full clip, blend overlapping candidates with the previous timing, and clamp/split overlaps to preserve the original token order.
+- Wire the same step count through Flutter, Android MethodChannel inference, and the Linux engine CLI.
+- Failed refinement crops are skipped, leaving their last valid intervals intact. The setting does not modify or retrain the ONNX model.
+- Add tests for window coverage/overlap, interval merging, and step-count validation.

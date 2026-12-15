@@ -1,7 +1,7 @@
 name: vocalign
 description: VocAlign, a local SOFA singing phoneme alignment app.
 publish_to: "none"
-version: 0.2.6+8
+version: 0.2.7+9
 
 environment:
   sdk: '>=3.10.0 <4.0.0'

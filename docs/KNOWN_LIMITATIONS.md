@@ -21,3 +21,8 @@ VocAlign currently uses SOFA's no-op AP-detector path and then applies the core 
 ## Exported model compatibility
 
 The ONNX model and `config.yaml` must originate from the same checkpoint/export. The model must expose SOFA's `waveform`, `num_frames`, and `ph_seq_id` inputs and `edge_diff`, `edge_prob`, and `ph_prob_log` outputs. SOFA uses vocabulary ID 0 for `SP`.
+
+
+## Iterative refinement
+
+The refinement slider performs a full-clip pass followed by up to nine additional passes over overlapping, boundary-guided audio crops. This is iterative inference with local re-alignment, not diffusion sampling or model-weight updates. Local windows that fail to produce a complete, monotonic phoneme sequence are ignored. Higher step counts increase inference work and are not guaranteed to improve every clip. End-to-end validation against a variety of real SOFA checkpoints and singing recordings is still required.
