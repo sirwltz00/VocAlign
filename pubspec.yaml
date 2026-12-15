@@ -1,7 +1,7 @@
 name: vocalign
 description: VocAlign, a local SOFA singing phoneme alignment app.
 publish_to: "none"
-version: 0.2.7+9
+version: 0.2.9+11
 
 environment:
   sdk: '>=3.10.0 <4.0.0'
@@ -13,6 +13,8 @@ dependencies:
     sdk: flutter
   file_picker: ^13.6.3
   path_provider: ^2.1.5
+  kuroshiro: ^1.0.5
+  yaml: ^3.1.4
 
 dev_dependencies:
   flutter_test:
@@ -23,3 +25,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/brand/vocalign-mark.png
+    - assets/brand/renders/vocalign-mark-512.png

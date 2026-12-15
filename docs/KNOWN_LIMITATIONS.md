@@ -26,3 +26,8 @@ The ONNX model and `config.yaml` must originate from the same checkpoint/export.
 ## Iterative refinement
 
 The refinement slider performs a full-clip pass followed by up to nine additional passes over overlapping, boundary-guided audio crops. This is iterative inference with local re-alignment, not diffusion sampling or model-weight updates. Local windows that fail to produce a complete, monotonic phoneme sequence are ignored. Higher step counts increase inference work and are not guaranteed to improve every clip. End-to-end validation against a variety of real SOFA checkpoints and singing recordings is still required.
+
+
+## Lyrics-to-LAB conversion
+
+The built-in generator currently targets Japanese lyrics and Hepburn-style romaji. Kanji readings are inferred using a Japanese tokenizer dictionary; names, homophones, expressive spellings, and lyric-specific readings can be ambiguous. Always inspect the editable phoneme preview, especially for particles and unusual pronunciations. The generated token inventory is checked against the installed SOFA `config.yaml`, but a token being present in the vocabulary does not prove that the converter selected the best pronunciation for every singing context. TXT inputs are decoded as UTF-8. Batch TXT ZIP conversion preserves relative folders and base filenames but exports converted LAB files (plus a report for failed entries), not the original TXT files.

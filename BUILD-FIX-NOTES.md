@@ -19,3 +19,26 @@ The R8 missing-class diagnosis is based on the 2026-12-15 Actions log. A new And
 - Wire the same step count through Flutter, Android MethodChannel inference, and the Linux engine CLI.
 - Failed refinement crops are skipped, leaving their last valid intervals intact. The setting does not modify or retrain the ONNX model.
 - Add tests for window coverage/overlap, interval merging, and step-count validation.
+
+
+# VocAlign 0.2.8 brand rasterization
+
+- Render the tracked SVG mark and wordmark to committed PNG exports from 16 px through 2048 px (mark) and five wordmark scales.
+- Provide Flutter 1x/2x/3x/4x image variants for the in-app app bar.
+- Regenerate Android legacy launcher PNGs at all six density buckets and adaptive-icon foreground PNGs at all six density buckets.
+- Load the 512 px SVG-rendered PNG from the Flutter asset bundle as the Linux GTK window icon.
+- The normal build does not require CairoSVG; PNGs are committed. `scripts/render_brand_assets.py` is only needed when SVG artwork changes.
+
+
+# VocAlign 0.2.9 — Japanese Lyrics to LAB
+
+- Add an in-app Lyrics → LAB Generator accepting pasted lyrics, a single UTF-8 `.txt` file, or a ZIP containing multiple `.txt` files.
+- Resolve Japanese kanji readings with Kuroshiro/Kuromoji; accept hiragana, katakana, and Hepburn-style romaji, including mixed Japanese/romaji input.
+- Convert readings into phoneme tokens chosen from the installed SOFA `config.yaml` vocabulary. Prefer whole mora tokens when present and otherwise decompose to the model's consonant/vowel inventory, including common ARPABET-style tokens.
+- Add an editable phoneme preview and validate every edited token against the selected model vocabulary before writing an untimed LAB.
+- Preserve a single TXT's basename when exporting (`song.txt` → `song.lab`). For TXT ZIP imports, preserve relative folders and basenames while replacing `.txt` with `.lab`; export the converted labels as `<archive>_labs.zip` and report individual failures.
+- Reject unsafe ZIP paths, symbolic links, duplicate paths, oversized expanded archives, and invalid UTF-8 inputs.
+- Copy checked-in Flutter unit tests into the generated build project and run `flutter test` as part of the Android CI build.
+- Bump the app version to `0.2.9+11`.
+
+The converter targets Japanese lyrics. Kanji readings and lyric-specific pronunciations can be ambiguous; users should review the editable phoneme preview before export. Generated tokens are checked against the installed model vocabulary, but vocabulary presence alone cannot guarantee a model's phonetic convention is a perfect linguistic match.

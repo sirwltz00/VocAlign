@@ -119,26 +119,77 @@ def main() -> int:
     generated_tests = PROJECT / "test"
     if generated_tests.exists():
         shutil.rmtree(generated_tests)
+    source_tests = ROOT / "test"
+    if source_tests.exists():
+        copy_tree(source_tests, PROJECT / "test")
     shutil.copy2(ROOT / "pubspec.yaml", PROJECT / "pubspec.yaml")
     shutil.copy2(ROOT / "analysis_options.yaml", PROJECT / "analysis_options.yaml")
+    required_brand_assets = [
+        ROOT / "assets/brand/vocalign-mark.png",
+        ROOT / "assets/brand/2.0x/vocalign-mark.png",
+        ROOT / "assets/brand/3.0x/vocalign-mark.png",
+        ROOT / "assets/brand/4.0x/vocalign-mark.png",
+    ]
+    missing_brand_assets = [str(asset.relative_to(ROOT)) for asset in required_brand_assets if not asset.is_file()]
+    if missing_brand_assets:
+        raise RuntimeError(
+            "Missing SVG-rendered PNG brand assets: " + ", ".join(missing_brand_assets)
+            + ". Run scripts/render_brand_assets.py to regenerate them."
+        )
     if (ROOT / "assets").exists():
         copy_tree(ROOT / "assets", PROJECT / "assets")
     patch_gradle(PROJECT)
 
-    # Use the branded executable name and window title in the generated Linux app.
+    # Use the branded executable name, window title, and SVG-rendered PNG icon
+    # in the generated Linux app. Resolve the asset relative to the executable
+    # so the icon also loads when launched outside the bundle working directory.
     linux_cmake = PROJECT / "linux" / "CMakeLists.txt"
     if linux_cmake.exists():
         cmake_text = linux_cmake.read_text(encoding="utf-8")
         cmake_text = re.sub(r'(set\(BINARY_NAME\s+")vocalign("\))', r'\1VocAlign\2', cmake_text, count=1)
         linux_cmake.write_text(cmake_text, encoding="utf-8")
+
     linux_runner = PROJECT / "linux" / "runner" / "my_application.cc"
     if linux_runner.exists():
         runner_text = linux_runner.read_text(encoding="utf-8")
-        runner_text, _ = re.subn(
-            r'(gtk_window_set_title\s*\(\s*GTK_WINDOW\(window\)\s*,\s*)"[^"]*"',
+        runner_text = re.sub(
+            r'(gtk_window_set_title\s*\(\s*window\s*,\s*)"[^"]*"',
             r'\1"VocAlign"', runner_text, count=1,
         )
+        if "gtk_window_set_icon_from_file" not in runner_text:
+            if "#include <string>" not in runner_text:
+                runner_text = runner_text.replace(
+                    '#include <flutter_linux/flutter_linux.h>',
+                    '#include <flutter_linux/flutter_linux.h>\n\n#include <string>\n#include <unistd.h>',
+                    1,
+                )
+            icon_code = """
+  // Load the high-resolution PNG rendered from assets/brand/vocalign-mark.svg.
+  char executable_path[4096] = {};
+  const ssize_t executable_path_length =
+      readlink("/proc/self/exe", executable_path, sizeof(executable_path) - 1);
+  if (executable_path_length > 0) {
+    executable_path[executable_path_length] = '\\0';
+    const std::string executable(executable_path);
+    const std::size_t separator = executable.find_last_of('/');
+    if (separator != std::string::npos) {
+      const std::string icon_path = executable.substr(0, separator) +
+          "/data/flutter_assets/assets/brand/renders/vocalign-mark-512.png";
+      GError* icon_error = nullptr;
+      if (!gtk_window_set_icon_from_file(window, icon_path.c_str(), &icon_error) &&
+          icon_error != nullptr) {
+        g_warning("Could not load VocAlign window icon: %s", icon_error->message);
+        g_error_free(icon_error);
+      }
+    }
+  }
+"""
+            title_line = re.compile(r'(?m)^(\s*gtk_window_set_title\s*\(\s*window\s*,\s*"[^"]*"\s*\);\s*)$')
+            runner_text, count = title_line.subn(lambda match: match.group(1) + icon_code, runner_text, count=1)
+            if count != 1:
+                raise RuntimeError("Could not attach the rendered VocAlign PNG icon to the Linux GTK window.")
         linux_runner.write_text(runner_text, encoding="utf-8")
+
     os.chdir(PROJECT)
     run("flutter", "pub", "get")
     return 0

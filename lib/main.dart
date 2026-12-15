@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:vocalign/lyrics_to_lab.dart';
 
 void main() => runApp(const VocAlignApp());
 
@@ -480,7 +481,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
         titleSpacing: 20,
         title: Row(
           children: [
-            Image.asset('assets/brand/vocalign-mark.png', width: 32, height: 32),
+            Image.asset('assets/brand/vocalign-mark.png', width: 32, height: 32, filterQuality: FilterQuality.high),
             const SizedBox(width: 10),
             const Text('VocAlign', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: -0.4)),
           ],
@@ -491,11 +492,11 @@ class _AlignmentPageState extends State<AlignmentPage> {
             onPressed: () => showAboutDialog(
               context: context,
               applicationName: 'VocAlign',
-              applicationVersion: '0.2.7',
+              applicationVersion: '0.2.9',
               applicationLegalese: 'A community Flutter frontend for SOFA singing forced alignment.',
               children: const [
                 SizedBox(height: 12),
-                Text('VocAlign aligns the phonemes in your LAB files to singing audio. It does not create phonemes from lyrics or synthesize vocals.'),
+                Text('VocAlign can generate model-compatible Japanese phoneme LAB files from lyrics, then align them to singing audio.'),
               ],
             ),
             icon: const Icon(Icons.info_outline),
@@ -532,6 +533,8 @@ class _AlignmentPageState extends State<AlignmentPage> {
                 onModel: () => _installModelFile(isModel: true),
                 onConfig: () => _installModelFile(isModel: false),
               ),
+              const SizedBox(height: 16),
+              LyricsToLabCard(configPath: _configPath),
               const SizedBox(height: 16),
               Text(
                 'INPUT PACKAGE',

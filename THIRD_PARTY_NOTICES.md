@@ -34,3 +34,11 @@ See the upstream `LICENSE` file for the complete license text.
 - Flutter SDK: BSD-3-Clause
 
 Refer to each dependency's published license for complete terms.
+
+## Japanese text processing
+
+- `kuroshiro` (Dart): Japanese script and reading conversion; MIT License.
+- `kuromoji` (transitive dependency of `kuroshiro`): Japanese morphological tokenizer and dictionary; MIT License.
+- `yaml` (Dart): YAML parser for reading the installed SOFA model vocabulary; MIT License.
+
+See each package's published license and version metadata on pub.dev for the complete license text.

@@ -33,6 +33,9 @@ jobs:
       - name: Analyze Dart source
         working-directory: .build/flutter_project
         run: flutter analyze --no-fatal-infos
+      - name: Run Flutter unit tests
+        working-directory: .build/flutter_project
+        run: flutter test
       - name: Build release APK
         working-directory: .build/flutter_project
         run: flutter build apk --release --split-per-abi
