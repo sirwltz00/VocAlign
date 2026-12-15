@@ -472,11 +472,11 @@ class _AlignmentPageState extends State<AlignmentPage> {
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 20,
-        title: const Row(
+        title: Row(
           children: [
             Image.asset('assets/brand/vocalign-mark.png', width: 32, height: 32),
-            SizedBox(width: 10),
-            Text('VocAlign', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: -0.4)),
+            const SizedBox(width: 10),
+            const Text('VocAlign', style: TextStyle(fontWeight: FontWeight.w800, letterSpacing: -0.4)),
           ],
         ),
         actions: [
@@ -485,7 +485,7 @@ class _AlignmentPageState extends State<AlignmentPage> {
             onPressed: () => showAboutDialog(
               context: context,
               applicationName: 'VocAlign',
-              applicationVersion: '0.2.5',
+              applicationVersion: '0.2.6',
               applicationLegalese: 'A community Flutter frontend for SOFA singing forced alignment.',
               children: const [
                 SizedBox(height: 12),
